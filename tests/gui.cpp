@@ -1299,7 +1299,7 @@ private slots:
             const auto rect=view->visualRect(model->index(row,0));
             QVERIFY(rect.isValid());
             QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,
-                QPoint(rect.right()-15,rect.top()+(add?19:45)));
+                QPoint(rect.right()-(add?22:48),rect.bottom()-22));
         };
         QTRY_VERIFY(view->visualRect(model->index(0,0)).isValid());
         clickCardButton(0,true);

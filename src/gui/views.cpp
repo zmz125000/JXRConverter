@@ -125,9 +125,11 @@ bool scrollWheel(QAbstractItemView* view,QWheelEvent* event,bool smooth,QPropert
 }
 QStringList paths(const QMimeData* mime) {QStringList out;for(const auto& url:mime->urls())if(url.isLocalFile())out<<url.toLocalFile();return out;}
 constexpr int cardActionSize=22;
-constexpr int cardActionStrip=26;
 QRect cardActionRect(const QRect& item,int action) {
-    return {item.right()-cardActionStrip,item.top()+8+(action-1)*(cardActionSize+4),cardActionSize,cardActionSize};
+    constexpr int inset=11;
+    constexpr int gap=4;
+    return {item.right()-inset-cardActionSize-(action==2?cardActionSize+gap:0),
+            item.bottom()-inset-cardActionSize,cardActionSize,cardActionSize};
 }
 }
 class FileReorder : public QObject {
@@ -495,7 +497,7 @@ void ThumbnailDelegate::paint(QPainter* painter,const QStyleOptionViewItem& opti
     painter->save();painter->setRenderHint(QPainter::Antialiasing);
     const bool selected=option.state&QStyle::State_Selected;
     const bool showActions=grid&&cardActions;
-    const QRect tile=option.rect.adjusted(grid?5:2,grid?5:2,grid?-5-(showActions?cardActionStrip:0):-2,grid?-5:-2);
+    const QRect tile=option.rect.adjusted(grid?5:2,grid?5:2,grid?-5:-2,grid?-5:-2);
     painter->setPen(selected?QPen(QColor("#2e8069"),2):QPen(option.palette.mid().color(),1));
     painter->setBrush(selected?option.palette.highlight().color():option.palette.base().color());painter->drawRoundedRect(tile,7,7);
     const int thumbEdge=grid?edge:std::min(std::clamp(edge/2+20,52,156)-16,edge);
@@ -521,7 +523,15 @@ void ThumbnailDelegate::paint(QPainter* painter,const QStyleOptionViewItem& opti
         text.setHeight(std::max(1,tile.bottom()-text.top()-26));
         painter->drawText(text,Qt::AlignTop|Qt::TextWordWrap|Qt::TextWrapAnywhere,description);
     }
-    if(grid||tile.height()>75){if(grid)text.translate(0,19);else text=QRect(text.left(),text.bottom()+3,text.width(),20);const QString state=index.siblingAtColumn(Catalog::Status).data().toString();painter->setPen((state=="Failed"||state.startsWith("Failed · "))?QColor("#ad3434"):state=="Done"?QColor("#26755e"):option.palette.color(QPalette::PlaceholderText));painter->drawText(text,Qt::AlignVCenter,state);}
+    if(grid||tile.height()>75){
+        if(grid)text.translate(0,19);else text=QRect(text.left(),text.bottom()+3,text.width(),20);
+        const QString state=index.siblingAtColumn(Catalog::Status).data().toString();
+        painter->setPen((state=="Failed"||state.startsWith("Failed · "))?QColor("#ad3434"):state=="Done"?QColor("#26755e"):option.palette.color(QPalette::PlaceholderText));
+        if(showActions) {
+            text.setRight(cardActionRect(option.rect,2).left()-4);
+            painter->drawText(text,Qt::AlignVCenter,painter->fontMetrics().elidedText(state,Qt::ElideRight,text.width()));
+        } else painter->drawText(text,Qt::AlignVCenter,state);
+    }
     if(option.state&QStyle::State_HasFocus){painter->setPen(QPen(QColor("#2e8069"),1,Qt::DotLine));painter->setBrush(Qt::NoBrush);painter->drawRoundedRect(tile.adjusted(4,4,-4,-4),5,5);}
     painter->restore();
     if(showActions)for(int action:{1,2}) {

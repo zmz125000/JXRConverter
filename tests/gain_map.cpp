@@ -126,6 +126,27 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
     auto tagged=rgb(3,1,10,12,13,base);metadata(tagged.get(),rgb(3,1,10,2,8,gain));
     std::vector<float> reference;check(reconstruct_gain_map_f32(tagged.get(),reference,gamut),"CICP reconstruction reference");
     const auto p3=profile(dir,12);check(!p3.empty()&&avifImageSetProfileICC(tagged.get(),p3.data(),p3.size())==AVIF_RESULT_OK,"Gain ICC fixture");
+    {
+        // Exercise row-parallel ICC and resampled gain reconstruction together.
+        constexpr unsigned edge=512;
+        std::vector<float> flat(size_t(edge)*edge*4,.25f);
+        auto image=rgb(edge,edge,8,12,13,flat);
+        check(avifImageSetProfileICC(image.get(),p3.data(),p3.size())==AVIF_RESULT_OK,"Large gain ICC fixture");
+        metadata(image.get(),rgb(2,2,8,2,8,{0,0,0,1, .2f,.2f,.2f,1, .8f,.8f,.8f,1, 1,1,1,1}));
+        for(unsigned c=0;c<3;++c) {
+            image->gainMap->gainMapGamma[c]={1,1};
+            image->gainMap->baseOffset[c]=image->gainMap->alternateOffset[c]={0,1};
+        }
+        check(reconstruct_gain_map_f32(image.get(),hdr,gamut,&sdr),"Large ICC gain reconstruction");
+        for(unsigned y=0;y<edge;y+=7)for(unsigned x=0;x<edge;x+=7) {
+            const float u=std::clamp((float(x)+.5f)*2/edge-.5f,0.f,1.f);
+            const float v=std::clamp((float(y)+.5f)*2/edge-.5f,0.f,1.f);
+            const float multiplier=std::exp2(-1.f+4.f*(.2f*u+.8f*v));
+            const auto i=(size_t(y)*edge+x)*4;
+            for(unsigned c=0;c<3;++c)near(hdr[i+c]/sdr[i+c],multiplier,3e-6f,"Resampled gain disagrees with the reference exponent");
+            near(hdr[i+3],quant(.25f,8),1e-7f,"Parallel gain reconstruction changed alpha");
+        }
+    }
     tagged->colorPrimaries=AVIF_COLOR_PRIMARIES_UNSPECIFIED;tagged->transferCharacteristics=AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
     check(reconstruct_gain_map_f32(tagged.get(),hdr,gamut),"ICC gain reconstruction with unspecified CICP");
     for(size_t i=0;i<hdr.size();++i)near(hdr[i],reference[i],.001f,"ICC gain reconstruction disagrees with CICP");

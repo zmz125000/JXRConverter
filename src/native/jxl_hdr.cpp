@@ -36,6 +36,7 @@
 
 #include "hdr_encode.h"
 #include "hdr_parallel.h"
+#include "linear_color_profile.h"
 #include "reader_pixels.h"
 #include "skcms.h"
 #include "ultrahdr_api.h"
@@ -109,9 +110,7 @@ bool transform_original_profile_to_linear(std::vector<float>& rgba, size_t npx,
         ALOGE("JXL linear destination profile failed cg=%d", (int)cg);
         return false;
     }
-    if (!skcms_Transform(rgba.data(), skcms_PixelFormat_RGBA_ffff,
-                         skcms_AlphaFormat_Unpremul, &src, rgba.data(),
-                         skcms_PixelFormat_RGBA_ffff, skcms_AlphaFormat_Unpremul, &dst, npx)) {
+    if (!transform_linear_rgba(rgba.data(), npx, src, dst)) {
         ALOGE("JXL original-profile CMS transform failed cg=%d", (int)cg);
         return false;
     }

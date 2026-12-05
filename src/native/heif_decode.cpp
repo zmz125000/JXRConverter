@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <stdexcept>
 
 namespace {
@@ -89,7 +90,7 @@ Nclx read_color(RegularImage& raster,heif_image* decoded,heif_image_handle* hand
     return nclx;
 }
 
-RegularImage decode(heif_image_handle* handle,bool map,unsigned edge){
+Image decode_pixels(heif_image_handle* handle,bool map,unsigned edge){
     heif_decoding_options* rawOptions=heif_decoding_options_alloc();check(rawOptions,"Cannot allocate HEIC options");
     std::unique_ptr<heif_decoding_options,decltype(&heif_decoding_options_free)> options(rawOptions,heif_decoding_options_free);options->convert_hdr_to_8bit=0;
     // Keeping integer precision alone does not retain the source color space:
@@ -107,17 +108,30 @@ RegularImage decode(heif_image_handle* handle,bool map,unsigned edge){
         const unsigned w=heif_image_get_primary_width(decoded),h=heif_image_get_primary_height(decoded),longest=std::max(w,h);heif_image* small=nullptr;
         checked(heif_image_scale_image(decoded,&small,std::max(1u,unsigned(uint64_t(w)*edge/longest)),std::max(1u,unsigned(uint64_t(h)*edge/longest)),nullptr));image.reset(small);decoded=small;
     }
+    return image;
+}
+
+RegularImage decode_base(heif_image_handle* handle,unsigned edge) {
+    const auto image=decode_pixels(handle,false,edge);
+    auto* decoded=image.get();
+    const int bits=heif_image_handle_get_luma_bits_per_pixel(handle);
     RegularImage raster;raster.width=heif_image_get_primary_width(decoded);raster.height=heif_image_get_primary_height(decoded);raster.bits=bits;raster.format="HEIC";
     check(raster.width&&raster.height&&fits_working_image(raster.width,raster.height),"Invalid HEIC image dimensions");
-    int stride=0;const auto channel=map?heif_channel_Y:heif_channel_interleaved;const uint8_t* pixels=heif_image_get_plane_readonly(decoded,channel,&stride);check(pixels&&stride>0,"Missing HEIC pixels");
+    int stride=0;const auto channel=heif_channel_interleaved;const uint8_t* pixels=heif_image_get_plane_readonly(decoded,channel,&stride);check(pixels&&stride>0,"Missing HEIC pixels");
     const unsigned actualBits=heif_image_get_bits_per_pixel_range(decoded,channel);check(actualBits>=8&&actualBits<=16,"Invalid HEIC decoded precision");
     const bool sixteen=bits>8;const unsigned max=(1u<<actualBits)-1;
     raster.pixels.resize(size_t(raster.width)*raster.height*(sixteen?8:4));
-    const bool premultiplied=!map&&heif_image_is_premultiplied_alpha(decoded);
+    const bool premultiplied=heif_image_is_premultiplied_alpha(decoded);
+    if(!sixteen&&!premultiplied&&actualBits==8) {
+        for(unsigned y=0;y<raster.height;++y)
+            std::memcpy(raster.pixels.data()+size_t(y)*raster.width*4,pixels+size_t(y)*stride,size_t(raster.width)*4);
+        read_color(raster,decoded,handle);
+        return raster;
+    }
     for(unsigned y=0;y<raster.height;++y)for(unsigned x=0;x<raster.width;++x){
-        const uint8_t* p=pixels+size_t(y)*stride+x*(map?(sixteen?2:1):(sixteen?8:4));
+        const uint8_t* p=pixels+size_t(y)*stride+x*(sixteen?8:4);
         unsigned codes[4]{};
-        for(unsigned c=0;c<4;++c){if(map&&c==3)codes[c]=max;else if(sixteen){if(map){uint16_t code;std::memcpy(&code,p,2);codes[c]=code;}else codes[c]=p[c*2]|unsigned(p[c*2+1])<<8;}else codes[c]=p[map?0:c];}
+        for(unsigned c=0;c<4;++c){codes[c]=sixteen?p[c*2]|unsigned(p[c*2+1])<<8:p[c];}
         for(unsigned c=0;c<4;++c){double value=std::min(codes[c],max)/double(max);if(premultiplied&&c<3)value=codes[3]?std::min(1.,double(codes[c])/codes[3]):0.;
             const size_t at=(size_t(y)*raster.width+x)*4+c;if(sixteen){const uint16_t code=uint16_t(std::lround(value*65535));std::memcpy(raster.pixels.data()+at*2,&code,2);}else raster.pixels[at]=uint8_t(std::lround(value*255));}
     }
@@ -294,20 +308,109 @@ bool decode_heif_animation(const uint8_t* data,size_t size,const AnimationFrameR
     return true;
 }
 
-HeifSource decode_heif(const uint8_t* data,size_t size,unsigned edge){
-    Input input(open_input(data,size));HeifSource source;source.base=decode(input.base.get(),false,edge);source.base.exif=input.exif;normalize_exif(source.base.exif);
-    const auto oppo=proxdr(data,size);
-    if(oppo.jpeg){
-        ultrahdr::JpegDecoderHelper decoder;check(decoder.parseImage(oppo.jpeg,oppo.size).error_code==UHDR_CODEC_OK,"Invalid ProXDR gain-map JPEG");
-        check(fits_working_image(decoder.getDecompressedImageWidth(),decoder.getDecompressedImageHeight()),"ProXDR gain map exceeds limit");
-        check(decoder.decompressImage(oppo.jpeg,oppo.size,ultrahdr::DECODE_STREAM).error_code==UHDR_CODEC_OK,"ProXDR gain-map decode failed");const auto image=decoder.getDecompressedImage();
-        check(image.fmt==UHDR_IMG_FMT_8bppYCbCr400||image.fmt==UHDR_IMG_FMT_24bppRGB888||image.fmt==UHDR_IMG_FMT_32bppRGBA8888,"Unsupported ProXDR map layout");source.gain.width=image.w;source.gain.height=image.h;source.gain.bits=8;source.gain.pixels.resize(size_t(image.w)*image.h*4);const unsigned channels=image.fmt==UHDR_IMG_FMT_8bppYCbCr400?1:image.fmt==UHDR_IMG_FMT_24bppRGB888?3:4;
-        for(unsigned y=0;y<image.h;++y)for(unsigned x=0;x<image.w;++x){for(unsigned c=0;c<3;++c)source.gain.pixels[(size_t(y)*image.w+x)*4+c]=static_cast<const uint8_t*>(image.planes[0])[size_t(y)*image.stride[0]*channels+x*channels+(channels==1?0:c)];source.gain.pixels[(size_t(y)*image.w+x)*4+3]=255;}
-        source.max_boost=oppo.boost;source.display_ratio=oppo.display;source.encoded_gain=oppo.jpeg;source.encoded_gain_size=oppo.size;
-    }else if(input.gain){
-        source.max_boost=source.display_ratio=apple_gainmap_headroom(input.exif);check(source.max_boost>1,"Missing Apple gain-map headroom; refusing to discard the map");
-        auto map=decode(input.gain.get(),true,edge);source.gain.width=map.width;source.gain.height=map.height;source.gain.bits=8;source.gain.pixels.resize(size_t(map.width)*map.height*4);source.gain_codes.resize(size_t(map.width)*map.height*3);
-        for(size_t i=0;i<size_t(map.width)*map.height;++i){double v;if(map.bits>8){uint16_t code;std::memcpy(&code,map.pixels.data()+i*8,2);v=code/65535.;}else v=map.pixels[i*4]/255.;const double linear=v<.081?v/4.5:std::pow((v+.099)/1.099,1/.45);const float code=float(std::log1p((source.max_boost-1)*linear)/std::log(source.max_boost));const auto value=uint8_t(std::lround(255*code));for(unsigned c=0;c<3;++c){source.gain.pixels[i*4+c]=value;source.gain_codes[i*3+c]=code;}source.gain.pixels[i*4+3]=255;}
+namespace {
+void decode_proxdr_map(const Proxdr& oppo,HeifSource& source) {
+    ultrahdr::JpegDecoderHelper decoder;
+    check(decoder.parseImage(oppo.jpeg,oppo.size).error_code==UHDR_CODEC_OK,"Invalid ProXDR gain-map JPEG");
+    check(fits_working_image(decoder.getDecompressedImageWidth(),decoder.getDecompressedImageHeight()),"ProXDR gain map exceeds limit");
+    check(decoder.decompressImage(oppo.jpeg,oppo.size,ultrahdr::DECODE_STREAM).error_code==UHDR_CODEC_OK,"ProXDR gain-map decode failed");
+    const auto image=decoder.getDecompressedImage();
+    check(image.fmt==UHDR_IMG_FMT_8bppYCbCr400||image.fmt==UHDR_IMG_FMT_24bppRGB888||image.fmt==UHDR_IMG_FMT_32bppRGBA8888,"Unsupported ProXDR map layout");
+    source.gain.width=image.w;source.gain.height=image.h;source.gain.bits=8;
+    source.gain.pixels.resize(size_t(image.w)*image.h*4);
+    const unsigned channels=image.fmt==UHDR_IMG_FMT_8bppYCbCr400?1:image.fmt==UHDR_IMG_FMT_24bppRGB888?3:4;
+    for(unsigned y=0;y<image.h;++y) {
+        const auto* row=static_cast<const uint8_t*>(image.planes[0])+size_t(y)*image.stride[0]*channels;
+        auto* out=source.gain.pixels.data()+size_t(y)*image.w*4;
+        for(unsigned x=0;x<image.w;++x) {
+            for(unsigned c=0;c<3;++c)out[c]=row[channels==1?0:c];
+            out[3]=255;
+            row+=channels;out+=4;
+        }
     }
+    source.max_boost=oppo.boost;source.display_ratio=oppo.display;
+    source.encoded_gain=oppo.jpeg;source.encoded_gain_size=oppo.size;
+}
+
+void decode_apple_map(heif_image_handle* handle,unsigned edge,float boost,bool keep_codes,HeifSource& source) {
+    const auto map=decode_pixels(handle,true,edge);
+    const unsigned w=heif_image_get_primary_width(map.get()),h=heif_image_get_primary_height(map.get());
+    check(fits_working_image(w,h),"Invalid HEIC gain-map dimensions");
+    int stride=0;
+    const auto* luma=heif_image_get_plane_readonly(map.get(),heif_channel_Y,&stride);
+    const unsigned bits=heif_image_get_bits_per_pixel_range(map.get(),heif_channel_Y);
+    const bool sixteen=heif_image_handle_get_luma_bits_per_pixel(handle)>8;
+    check(luma&&stride>0&&bits>=8&&bits<=16,"Invalid HEIC gain-map luma");
+    const unsigned maximum=(1u<<bits)-1,rgba_max=sixteen?65535:255;
+    const double log_boost=std::log(boost);
+    struct GainCode {float linear;uint8_t encoded;};
+    std::vector<GainCode> table(maximum+1);
+    for(unsigned i=0;i<=maximum;++i) {
+        // Keep the original normalized precision before the nonlinear remap.
+        const double v=std::lround(double(i)/maximum*rgba_max)/double(rgba_max);
+        const double linear=v<.081?v/4.5:std::pow((v+.099)/1.099,1/.45);
+        const float code=float(std::log1p((boost-1)*linear)/log_boost);
+        table[i]={code,uint8_t(std::lround(255*code))};
+    }
+    source.gain.width=w;source.gain.height=h;source.gain.bits=8;
+    source.gain.pixels.resize(size_t(w)*h*4);
+    if(keep_codes)source.gain_codes.resize(size_t(w)*h*3);
+    for(unsigned y=0;y<h;++y) {
+        const auto* row=luma+size_t(y)*stride;
+        for(unsigned x=0;x<w;++x) {
+            uint16_t index=row[x];
+            if(sixteen)std::memcpy(&index,row+size_t(x)*2,2);
+            const auto value=table[std::min<unsigned>(index,maximum)];
+            const size_t i=size_t(y)*w+x;
+            std::fill_n(source.gain.pixels.data()+i*4,3,value.encoded);
+            source.gain.pixels[i*4+3]=255;
+            if(keep_codes)std::fill_n(source.gain_codes.data()+i*3,3,value.linear);
+        }
+    }
+    source.max_boost=source.display_ratio=boost;
+}
+} // namespace
+
+HeifSource decode_heif(const uint8_t* data,size_t size,unsigned edge,bool keep_gain_codes) {
+    Input input(open_input(data,size));
+    const auto oppo=proxdr(data,size);
+    float apple_boost=1.f;
+    if(!oppo.jpeg&&input.gain) {
+        apple_boost=apple_gainmap_headroom(input.exif);
+        check(apple_boost>1,"Missing Apple gain-map headroom; refusing to discard the map");
+    }
+
+    std::future<HeifSource> pending_gain;
+    const size_t pixels=size_t(heif_image_handle_get_width(input.base.get()))*
+                        heif_image_handle_get_height(input.base.get());
+    const unsigned jobs=std::min(5u,hdr_pixel_jobs(pixels));
+    if(jobs>1&&(oppo.jpeg||input.gain)) {
+        try {
+            pending_gain=std::async(std::launch::async,[=]{
+                JxrcThreadBudget budget(1);
+                HeifSource gain;
+                if(oppo.jpeg)decode_proxdr_map(oppo,gain);
+                else {
+                    // Libheif's in-memory reader and item caches are shared
+                    // within a context. Give the auxiliary decode its own.
+                    Input auxiliary(open_input(data,size));
+                    check(bool(auxiliary.gain),"Missing Apple gain map");
+                    decode_apple_map(auxiliary.gain.get(),edge,apple_boost,keep_gain_codes,gain);
+                }
+                return gain;
+            });
+        } catch(const std::system_error&) {
+            // A worker could not be started. Use the same decoders serially.
+        }
+        if(pending_gain.valid())heif_context_set_max_decoding_threads(input.context.get(),jobs-1);
+    }
+    auto base=decode_base(input.base.get(),edge);
+    base.exif=std::move(input.exif);
+    normalize_exif(base.exif);
+    HeifSource source;
+    if(pending_gain.valid())source=pending_gain.get();
+    else if(oppo.jpeg)decode_proxdr_map(oppo,source);
+    else if(input.gain)decode_apple_map(input.gain.get(),edge,apple_boost,keep_gain_codes,source);
+    source.base=std::move(base);
     return source;
 }

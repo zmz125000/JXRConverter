@@ -1,7 +1,9 @@
 #pragma once
 
 #include "skcms.h"
+#include "hdr_parallel.h"
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -18,6 +20,18 @@ inline bool make_bt2020_profile(skcms_ICCProfile* profile,const skcms_TransferFu
 
 inline bool make_linear_bt2020_profile(skcms_ICCProfile* profile) {
     return make_bt2020_profile(profile,skcms_Identity_TransferFunction());
+}
+
+inline bool transform_linear_rgba(float* pixels,size_t count,
+                                  const skcms_ICCProfile& source,const skcms_ICCProfile& destination) {
+    std::atomic_bool ok{true};
+    hdr_parallel_pixels(count,hdr_pixel_jobs(count),[&](size_t begin,size_t end,unsigned) {
+        auto* chunk=pixels+begin*4;
+        if(!skcms_Transform(chunk,skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&source,
+                            chunk,skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&destination,end-begin))
+            ok.store(false,std::memory_order_relaxed);
+    });
+    return ok.load(std::memory_order_relaxed);
 }
 
 inline bool icc_needs_wide_gamut(const uint8_t* data,size_t size) {
