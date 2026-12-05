@@ -52,14 +52,15 @@ JXRC_API std::vector<uint16_t> animation_rgba16(const std::vector<float>&);
 JXRC_API std::vector<uint8_t> place_animation_rgba8(AnimationFrame&&, const AnimationEncoding&,
                                                  const AnimationPlacement&, const Options&);
 JXRC_API std::vector<uint16_t> animation_video_rgba16(const std::vector<uint8_t>&,SdrVideoGamma);
-JXRC_API void clear_gif_canvas_between_frames(const std::filesystem::path&, const std::function<bool()>& cancelled);
+JXRC_API void update_gif_frame_controls(const std::filesystem::path&, bool clear_canvas,
+                                       const std::vector<unsigned>& delays_us, const std::function<bool()>& cancelled);
 
 class JXRC_API AnimationEncoder {
 public:
     AnimationEncoder(const std::filesystem::path&, const AnimationEncoding&, const Options&);
     ~AnimationEncoder();
-    void add(const std::vector<float>&);
-    void add(const std::vector<uint8_t>&);
+    void add(const std::vector<float>&, unsigned delay_us = 0);
+    void add(const std::vector<uint8_t>&, unsigned delay_us = 0);
     void finish(const std::function<bool()>& cancelled);
 private:
     struct Impl;

@@ -728,6 +728,13 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
         throw std::invalid_argument("Invalid animation frame timing or alignment.");
     const bool asVideo=target.video.has_value();
     const bool gif=!asVideo&&target.format==AnimationFormat::gif, webp=!asVideo&&target.format==AnimationFormat::webp;
+    const unsigned minimumDelay=gif?10000u:1000u;
+    const bool customTiming=std::any_of(target.inputDelaysUs.cbegin(),target.inputDelaysUs.cend(),[](unsigned delay){return delay!=0;});
+    if((!target.inputDelaysUs.isEmpty()&&target.inputDelaysUs.size()!=target.inputs.size())||
+       (customTiming&&asVideo)||
+       std::any_of(target.inputDelaysUs.cbegin(),target.inputDelaysUs.cend(),[=](unsigned delay){
+           return delay&&(delay<minimumDelay||delay>600000000u);
+       }))throw std::invalid_argument("Invalid per-image animation timing.");
     auto transfer=asVideo?AnimationTransfer::sdr:target.transfer;
     bool sdr=transfer==AnimationTransfer::sdr;
     if(asVideo) {
@@ -886,6 +893,7 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
 
     const auto errorMessage=asVideo?"Animation video encode failed":"GIF encode failed";
     std::vector<float> stack;
+    std::vector<unsigned> gifDelays;
     bool transparentGif=false;
     auto renderOptions=options;
     if(placement.stack!=AnimationStack::off||placement.resize!=AnimationResize::off) {
@@ -910,16 +918,17 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
         }
         send(reinterpret_cast<const char*>(rgba.data()),qsizetype(rgba.size()));
     };
-    const auto addFrame=[&](AnimationFrame&& frame) {
+    const auto addFrame=[&](AnimationFrame&& frame,unsigned delay) {
         checkCancelled(cancelled);
+        if(gif&&customTiming)gifDelays.push_back(delay);
         if(!frame.rgba8.empty()) {
             const auto rgba=place_animation_rgba8(std::move(frame),encoding,placement,options);
-            if(native)native->add(rgba);
+            if(native)native->add(rgba,delay);
             else if(asVideo)sendVideo(animation_video_rgba16(rgba,gamma));
             else sendGif(rgba);
         } else {
             const auto pixels=compose_animation_frame(std::move(frame),encoding,placement,options,stack);
-            if(native)native->add(pixels);
+            if(native)native->add(pixels,delay);
             else if(asVideo)sendVideo(animation_rgba16(pixels));
             else sendGif(animation_rgba8(pixels));
         }
@@ -935,7 +944,9 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
         };
         try {
             if(!source.isVideo()) {
-                AnimationImageRenderer::render_frames(pathFromQt(source.path),renderOptions,encoding,placement,addFrame,cancelled);
+                const auto overrideDelay=target.inputDelaysUs.value(i);
+                AnimationImageRenderer::render_frames(pathFromQt(source.path),renderOptions,encoding,placement,
+                    [&](AnimationFrame&& frame){addFrame(std::move(frame),overrideDelay?overrideDelay:target.delayUs);},cancelled);
             } else {
                 auto stream=source.video;
                 const VideoColor color{sourcePrimaries(stream),sourceTransfer(stream)};
@@ -953,7 +964,7 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
                 const double step=target.slowMotion?(stream.fps>0?1./stream.fps:0):target.delayUs/1000000.;
                 readFrames(ffmpeg,args,source.size,8,cancelled,[&](QByteArray& frame) {
                     addFrame(render_animation_video_frame(reinterpret_cast<const uint8_t*>(frame.constData()),
-                        unsigned(source.size.width()),unsigned(source.size.height()),color,sdr,options));
+                        unsigned(source.size.width()),unsigned(source.size.height()),color,sdr,options),target.delayUs);
                     ++frames;
                     if(stream.duration>0)update(frames*step/stream.duration);
                 });
@@ -972,7 +983,7 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
             ffmpegEncoder->readErrors();
         }
         ffmpegEncoder->checkExit(errorMessage);
-        if(transparentGif)clear_gif_canvas_between_frames(stage.file,cancelled);
+        if(gif&&(transparentGif||!gifDelays.empty()))update_gif_frame_controls(stage.file,transparentGif,gifDelays,cancelled);
     }
     checkCancelled(cancelled);
     if(std::filesystem::file_size(stage.file)==0)throw std::runtime_error("The animation encoder produced no output.");

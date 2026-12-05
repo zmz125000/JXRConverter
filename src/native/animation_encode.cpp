@@ -110,7 +110,7 @@ public:
         countOffset_=file_.tellp();
         chunk(file_,"acTL",std::vector<uint8_t>(8));
     }
-    void add(const std::vector<uint16_t>& rgba) {
+    void add(const std::vector<uint16_t>& rgba,unsigned delay_us) {
         const unsigned bytesPerPixel=format_.bits/2;
         const size_t rowSize=size_t(format_.width)*bytesPerPixel+1;
         require(rowSize<=std::numeric_limits<uInt>::max(),"Animation PNG row is too wide.");
@@ -120,14 +120,14 @@ public:
         append32(control,format_.height);
         append32(control,0);
         append32(control,0);
-        auto numerator=format_.delay_us;
+        auto numerator=delay_us;
         unsigned denominator=1000000;
         const auto divisor=std::gcd(numerator,denominator);
         numerator/=divisor;
         denominator/=divisor;
         if(numerator>65535||denominator>65535) {
-            denominator=std::clamp(unsigned(65535.*1000000./format_.delay_us),1u,10000u);
-            numerator=unsigned(std::lround(format_.delay_us/1000000.*denominator));
+            denominator=std::clamp(unsigned(65535.*1000000./delay_us),1u,10000u);
+            numerator=unsigned(std::lround(delay_us/1000000.*denominator));
         }
         append16(control,numerator);
         append16(control,denominator);
@@ -441,9 +441,10 @@ std::vector<uint16_t> animation_video_rgba16(const std::vector<uint8_t>& pixels,
     return result;
 }
 
-void clear_gif_canvas_between_frames(const std::filesystem::path& path,const std::function<bool()>& cancelled) {
+void update_gif_frame_controls(const std::filesystem::path& path,bool clear_canvas,
+                               const std::vector<unsigned>& delays_us,const std::function<bool()>& cancelled) {
     std::fstream file(path,std::ios::binary|std::ios::in|std::ios::out);
-    const auto check=[&]{require(bool(file),"Cannot update GIF frame disposal.");};
+    const auto check=[&]{require(bool(file),"Cannot update GIF frame controls.");};
     const auto byte=[&] {
         const int value=file.get();
         check();
@@ -458,6 +459,7 @@ void clear_gif_canvas_between_frames(const std::filesystem::path& path,const std
     check();
     require(header[0]=='G'&&header[1]=='I'&&header[2]=='F'&&(header[10]&128),"Invalid GIF animation header.");
     file.ignore(paletteSize(header[10]));
+    size_t frame=0;
     for(unsigned block=byte();block!=0x3b;block=byte()) {
         if(cancelled())throw std::runtime_error("Animation conversion cancelled");
         if(block==0x21) {
@@ -469,8 +471,16 @@ void clear_gif_canvas_between_frames(const std::filesystem::path& path,const std
             check();
             // The palette filter reserves a transparent index even for opaque
             // frames. FFmpeg can omit its flag on frames using the global palette.
-            if(!(control[0]&1))control[3]=char(header[11]);
-            control[0]=char((control[0]&~0x1c)|0x09); // Restore to transparent background.
+            if(clear_canvas) {
+                if(!(control[0]&1))control[3]=char(header[11]);
+                control[0]=char((control[0]&~0x1c)|0x09); // Restore to transparent background.
+            }
+            if(!delays_us.empty()) {
+                require(frame<delays_us.size(),"Unexpected GIF frame count.");
+                const unsigned ticks=(delays_us[frame++]+5000)/10000;
+                control[1]=char(ticks&255);
+                control[2]=char(ticks>>8);
+            }
             file.seekp(offset);
             file.write(control.data(),control.size());
             file.seekg(offset+std::streamoff(control.size()));
@@ -483,6 +493,7 @@ void clear_gif_canvas_between_frames(const std::filesystem::path& path,const std
             skipBlocks();
         } else throw std::runtime_error("Invalid GIF animation block.");
     }
+    require(delays_us.empty()||frame==delays_us.size(),"Unexpected GIF frame count.");
     file.flush();
     check();
 }
@@ -499,6 +510,7 @@ struct AnimationEncoder::Impl {
     JxlThreadParallelRunnerPtr runner;
     JxlEncoderPtr jxl;
     unsigned frames=0;
+    uint64_t elapsed_us=0;
 
     Impl(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& o)
         : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth),
@@ -587,14 +599,14 @@ struct AnimationEncoder::Impl {
     }
 
     int webpTime() const {
-        const uint64_t ms=(uint64_t(frames)*format.delay_us+500)/1000;
+        const uint64_t ms=(elapsed_us+500)/1000;
         require(ms<=uint64_t(std::numeric_limits<int>::max()),"WebP animation duration is too long.");
         return int(ms);
     }
-    void add(const std::vector<float>& pixels) {
-        if(png)png->add(animation_rgba16(pixels));
+    void add(const std::vector<float>& pixels,unsigned delay_us) {
+        if(png)png->add(animation_rgba16(pixels),delay_us);
         else if(webp) {
-            add(animation_rgba8(pixels));
+            add(animation_rgba8(pixels),delay_us);
             return;
         } else if(avif) {
             avifRGBImage rgb;
@@ -607,7 +619,7 @@ struct AnimationEncoder::Impl {
             require(format.width<=std::numeric_limits<uint32_t>::max()/8,"AVIF animation row is too wide.");
             rgb.rowBytes=format.width*8;
             avifCheck(avifImageRGBToYUV(image.get(),&rgb));
-            avifCheck(avifEncoderAddImage(avif.get(),image.get(),format.delay_us,AVIF_ADD_IMAGE_FLAG_NONE));
+            avifCheck(avifEncoderAddImage(avif.get(),image.get(),delay_us,AVIF_ADD_IMAGE_FLAG_NONE));
         } else {
             if(frames)jxlCheck(JxlEncoderFlushInput(jxl.get()));
             auto* frame=JxlEncoderFrameSettingsCreate(jxl.get(),nullptr);
@@ -624,7 +636,7 @@ struct AnimationEncoder::Impl {
             }
             JxlFrameHeader header;
             JxlEncoderInitFrameHeader(&header);
-            header.duration=format.delay_us;
+            header.duration=delay_us;
             jxlCheck(JxlEncoderSetFrameHeader(frame,&header));
             if(floating(format.transfer)) {
                 const JxlPixelFormat input{4,JXL_TYPE_FLOAT,JXL_NATIVE_ENDIAN,0};
@@ -642,7 +654,7 @@ struct AnimationEncoder::Impl {
         ++frames;
     }
 
-    void add(const std::vector<uint8_t>& rgba) {
+    void add(const std::vector<uint8_t>& rgba,unsigned delay_us) {
         require(bool(webp),"Byte frames require WebP animation output.");
         WebPConfig settings{};
         require(WebPConfigInit(&settings)!=0,"Cannot initialize WebP compression.");
@@ -655,6 +667,7 @@ struct AnimationEncoder::Impl {
         require(WebPPictureImportRGBA(&frame.picture,rgba.data(),int(format.width)*4)!=0,"Cannot import WebP frame.");
         if(!WebPAnimEncoderAdd(webp.get(),&frame.picture,webpTime(),&settings))
             throw std::runtime_error(WebPAnimEncoderGetError(webp.get()));
+        elapsed_us+=delay_us;
         ++frames;
     }
 
@@ -694,8 +707,8 @@ struct AnimationEncoder::Impl {
 AnimationEncoder::AnimationEncoder(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& options)
     : impl_(std::make_unique<Impl>(path,encoding,options)) {}
 AnimationEncoder::~AnimationEncoder()=default;
-void AnimationEncoder::add(const std::vector<float>& frame) {impl_->add(frame);}
-void AnimationEncoder::add(const std::vector<uint8_t>& frame) {impl_->add(frame);}
+void AnimationEncoder::add(const std::vector<float>& frame,unsigned delay_us) {impl_->add(frame,delay_us?delay_us:impl_->format.delay_us);}
+void AnimationEncoder::add(const std::vector<uint8_t>& frame,unsigned delay_us) {impl_->add(frame,delay_us?delay_us:impl_->format.delay_us);}
 void AnimationEncoder::finish(const std::function<bool()>& cancelled) {impl_->finish(cancelled);}
 
 }

@@ -8,6 +8,7 @@ namespace jxrc::gui {
 
 struct AnimationOutput {
     QStringList inputs;
+    QList<unsigned> inputDelaysUs; // Optional, in input order. Zero uses the global delay.
     std::optional<VideoOutput> video;
     AnimationFormat format = AnimationFormat::webp;
     AnimationTransfer transfer = AnimationTransfer::sdr;

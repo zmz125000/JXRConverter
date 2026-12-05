@@ -73,7 +73,7 @@ private:
     void resetAnimationSettings();
     void updateAnimationControls();
     void updateAnimationSummary();
-    void convertAnimationFiles(QStringList paths,bool reuseJob,bool quick);
+    void convertAnimationFiles(QStringList paths,QList<unsigned> delays,bool reuseJob,bool quick);
     bool videoConversionActive() const;
     void updateOutputQueueProfile();
     VideoOutput videoTarget() const;

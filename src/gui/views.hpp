@@ -1,9 +1,11 @@
 #pragma once
 #include <QListView>
+#include <QHash>
 #include <QSet>
 #include <QStyledItemDelegate>
 #include <QTableView>
 class QPropertyAnimation;
+class QDoubleSpinBox;
 
 namespace jxrc::gui {
 void revealFile(const QString& path);
@@ -16,6 +18,10 @@ public:
     void setSmoothScrolling(bool enabled);
     void setReorderEnabled(bool enabled);
     void setCardActionsEnabled(bool enabled);
+    void setCardTiming(unsigned delayUs,unsigned minimumUs,bool milliseconds,bool enabled);
+    unsigned cardDelay(const QString& entry) const;
+    void setCardDelay(const QString& entry,unsigned delayUs);
+    void clearCardDelays();
     void selectAll() override;
     QModelIndexList firstVisibleRow(int count = 2) const;
 signals:
@@ -36,6 +42,7 @@ protected:
     void dropEvent(QDropEvent*) override;
 private:
     bool handleCardAction(QEvent* event);
+    void editCardTiming(const QModelIndex& index);
     void updateCellSize();
     FileReorder* reorder_;
     bool grid_ = true;
@@ -49,6 +56,9 @@ private:
     bool inBaseResize_ = false;
     QPersistentModelIndex pressedCard_;
     int pressedAction_ = 0;
+    QDoubleSpinBox* timingEditor_ = nullptr;
+    QPersistentModelIndex timingCard_;
+    double initialTimingValue_ = 0.;
 };
 class FileTableView : public QTableView {
     Q_OBJECT
@@ -92,6 +102,9 @@ public:
     double aspect = 1.0;
     bool fill = false;
     bool cardActions = false;
+    bool cardTiming = false, timingMilliseconds = false;
+    unsigned defaultDelay = 1000000, minimumDelay = 1000;
+    QHash<QString,unsigned> cardDelays;
     int thumbnailHeight() const { return qRound(edge/aspect); }
     void paint(QPainter*, const QStyleOptionViewItem&, const QModelIndex&) const override;
     QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override;

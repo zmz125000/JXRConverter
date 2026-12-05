@@ -392,7 +392,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     auto* selectAll=new QPushButton("Select all");selectAll->setObjectName("selectAllImages");actionsLayout->addWidget(selectAll);
     connect(selectAll,&QPushButton::clicked,this,&MainWindow::selectVisible);
     auto* deselect=new QPushButton("Deselect");deselect->setObjectName("deselectImages");actionsLayout->addWidget(deselect);connect(deselect,&QPushButton::clicked,this,&MainWindow::clearImageSelection);
-    remove_=new QPushButton("Remove selected");remove_->setObjectName("removeSelected");actionsLayout->addWidget(remove_);connect(remove_,&QPushButton::clicked,this,&MainWindow::removeImageSelection);
+    remove_=new QPushButton("Remove");remove_->setObjectName("removeSelected");actionsLayout->addWidget(remove_);connect(remove_,&QPushButton::clicked,this,&MainWindow::removeImageSelection);
     clear_=new QPushButton("Clear");clear_->setObjectName("clearLibrary");actionsLayout->addWidget(clear_);connect(clear_,&QPushButton::clicked,this,&MainWindow::clearCurrentTab);auto* footerScroll=new QScrollArea;footerScroll->setObjectName("libraryFooterScroll");footerScroll->setFrameShape(QFrame::NoFrame);footerScroll->setWidgetResizable(true);footerScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);footerScroll->setWidget(libraryActions);footerScroll->setFixedHeight(libraryActions->sizeHint().height()+style()->pixelMetric(QStyle::PM_ScrollBarExtent)+2);layout->addWidget(footerScroll);
 
     auto* sidebar=new QTabWidget;sidebar->setObjectName("settingsTabs");
@@ -519,7 +519,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
                 menu.insertAction(filterSeparator,sendJob);
             }
             auto* cancelSelected=menu.addAction("Cancel selected");cancelSelected->setObjectName("cancelSelectedQueue");cancelSelected->setToolTip("Cancel pending outputs for selected images; active conversions finish");cancelSelected->setEnabled(queue_->hasPendingFor(queueSelection));
-            auto* remove=menu.addAction(statusFilter_->checkedId()==1?"Remove from selection":"Remove selected");remove->setEnabled(statusFilter_->checkedId()==1||!queue_->busy());
+            auto* remove=menu.addAction(statusFilter_->checkedId()==1?"Remove from selection":"Remove");remove->setEnabled(statusFilter_->checkedId()==1||!queue_->busy());
             const auto action=menu.exec(view->viewport()->mapToGlobal(point));
             if(action==reset)resetFilters();
             else if(addField&&action==addField){
@@ -593,6 +593,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(catalog_,&QAbstractItemModel::rowsAboutToBeRemoved,this,[this](const QModelIndex&,int first,int last){
         for(int row=first;row<=last;++row) {
             const auto entry=catalog_->entryKey(row);
+            list_->setCardDelay(entry,0);
             selectedTabImages_.remove(entry);
             if(catalog_->isDuplicate(row))continue;
             selectedImages_.remove(entry);rememberedImages_.remove(entry);
@@ -600,7 +601,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
         }
     });
     connect(catalog_,&QAbstractItemModel::rowsRemoved,this,[this]{if(!catalog_->rowCount())aspectSamplePending_=false;updateVideoTab();updateFilter();});
-    connect(catalog_,&QAbstractItemModel::modelReset,this,[this]{aspectSamplePending_=false;loggedWarnings_.clear();selectedImages_.clear();selectedTabImages_.clear();jobSelections_.clear();rememberedImages_.clear();updateVideoTab();updateFilter();showMetadata();});
+    connect(catalog_,&QAbstractItemModel::modelReset,this,[this]{aspectSamplePending_=false;loggedWarnings_.clear();selectedImages_.clear();selectedTabImages_.clear();jobSelections_.clear();rememberedImages_.clear();list_->clearCardDelays();updateVideoTab();updateFilter();showMetadata();});
     connect(catalog_,&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& first,const QModelIndex& last){
         updateCounts();showMetadata();if(autoAspect_->isChecked()&&aspectSamplePending_)aspectTimer_->start();
         for(int row=first.row();row<=last.row();++row){const auto& record=catalog_->record(row);if(record.metadataWarning.isEmpty())continue;const auto warning=record.path+"\n"+record.metadataWarning;if(!loggedWarnings_.contains(warning)){loggedWarnings_.insert(warning);logMessage("Warning: "+warning);}}
@@ -1025,6 +1026,10 @@ QWidget* MainWindow::buildAnimationControls() {
     connect(animationRate_,&QDoubleSpinBox::valueChanged,this,[this](double value) {
         animationDelayUs_=unsigned(qRound(animationMilliseconds_->isChecked()?value*1000.:1000000./value));
         animationDelayUs_=std::clamp(animationDelayUs_,1000u,600000000u);
+        const bool asVideo=animationAsVideo_->isChecked();
+        const unsigned minimum=!asVideo&&AnimationFormat(animationFormat_->currentIndex())==AnimationFormat::gif?10000u:1000u;
+        list_->setCardTiming(std::max(animationDelayUs_,minimum),minimum,animationMilliseconds_->isChecked(),!asVideo);
+        list_->clearCardDelays();
     });
     updateAnimationControls();
     return panel;
@@ -1048,6 +1053,7 @@ void MainWindow::resetAnimationSettings() {
     animationAlignment_->setCurrentIndex(int(defaults.placement.vertical*3+defaults.placement.horizontal));
     animationEdge_->setValue(0);
     updateAnimationControls();
+    list_->clearCardDelays();
 }
 
 void MainWindow::updateAnimationControls() {
@@ -1074,6 +1080,7 @@ void MainWindow::updateAnimationControls() {
     animationRate_->setSingleStep(ms?1.:.1);
     animationRate_->setSuffix(ms?" ms":" Hz");
     animationRate_->setValue(ms?delay/1000.:1000000./delay);
+    list_->setCardTiming(delay,minimumDelay,ms,!asVideo);
     updateAnimationSummary();
 }
 
@@ -1131,7 +1138,7 @@ AnimationOutput MainWindow::animationTarget() const {
     return result;
 }
 
-void MainWindow::convertAnimationFiles(QStringList paths,bool reuseJob,bool quick) {
+void MainWindow::convertAnimationFiles(QStringList paths,QList<unsigned> delays,bool reuseJob,bool quick) {
     if(paths.isEmpty()||routingToken_||(!quick&&!reuseJob&&queue_->busy())||(updater_&&updater_->installing()))return;
     try {
         const auto& queueProfile=outputProfiles_[animationAsVideo_->isChecked()];
@@ -1150,6 +1157,10 @@ void MainWindow::convertAnimationFiles(QStringList paths,bool reuseJob,bool quic
         const bool reuseQuick=quick&&quickJob_>=0;
         const auto batch=reuseJob?viewedJob_:reuseQuick?quickJob_:nextJob_;
         target.inputs=std::move(paths);
+        if(!target.video) {
+            for(auto& delay:delays)if(delay)delay=std::max(delay,target.format==AnimationFormat::gif?10000u:1000u);
+            target.inputDelaysUs=std::move(delays);
+        }
         auto job=makeAnimationJob(directory,options,std::move(target),outputLayout(batch,quick));
         startConversion({std::move(job)},batch,false,quick,reuseJob,reuseQuick,quick,directory,queueProfile.parallelJobs);
     } catch(const std::exception& error) {
@@ -1528,13 +1539,15 @@ void MainWindow::reorderSelected(const QSet<QString>& entries,const QString& tar
 }
 void MainWindow::addSelectedEntry(const QModelIndex& index) {
     const auto source=index.data(Catalog::PathRole).toString();
+    const auto key=index.data(Catalog::EntryRole).toString();
     if(statusFilter_->checkedId()!=1||!selectedImages_.contains(source))return;
     QStringList order;
     for(const auto& entry:proxy_->sortedEntries(selectedImages_))order.append(entry.data(Catalog::EntryRole).toString());
-    const auto position=order.indexOf(index.data(Catalog::EntryRole).toString());
+    const auto position=order.indexOf(key);
     if(position<0)return;
     const auto duplicate=catalog_->addDuplicate(source);
     if(duplicate.isEmpty())return;
+    list_->setCardDelay(duplicate,list_->cardDelay(key));
     order.insert(position+1,duplicate);
     proxy_->setManualOrder(order);
     syncSelection();
@@ -1559,6 +1572,7 @@ void MainWindow::removeSelectedEntries(QSet<QString> entries) {
         if(entries.contains(path)&&!promoted.contains(path)) {
             promoted.insert(path);
             removed.insert(entry);
+            list_->setCardDelay(path,list_->cardDelay(entry));
             if(selectedTabImages_.remove(entry))selectedTabImages_.insert(path);
             order.append(path);
         } else order.append(entry);
@@ -2072,19 +2086,31 @@ void MainWindow::convertFiles(bool selected) {
     const bool animation=animationConversionActive();
     if(!video&&!animation&&statusFilter_->checkedId()==VideoTab)return;
     QStringList paths;
+    QList<unsigned> delays;
+    const auto appendAnimation=[&](const QModelIndex& index) {
+        paths.append(index.data(Catalog::PathRole).toString());
+        delays.append(list_->cardDelay(index.data(Catalog::EntryRole).toString()));
+    };
     if(!animation&&selected)paths=selectedPaths();
     else if(animation&&selected&&proxy_->filter().manualOrder) {
         for(const auto& index:proxy_->sortedEntries(selectedImages_))
             if(imageSelection().contains(index.data(Catalog::EntryRole).toString()))
-                paths.append(index.data(Catalog::PathRole).toString());
+                appendAnimation(index);
     }
     else {
         auto hidden=selected?imageSelection():QSet<QString>{};
         for(int row=0;row<proxy_->rowCount();++row) {
-            const auto path=proxy_->index(row,0).data(Catalog::PathRole).toString();
-            if(!selected||hidden.remove(path))paths<<path;
+            const auto index=proxy_->index(row,0);
+            const auto path=index.data(Catalog::PathRole).toString();
+            if(!selected||hidden.remove(path)) {
+                if(animation)appendAnimation(index);
+                else paths<<path;
+            }
         }
-        if(!hidden.isEmpty())for(const auto& path:catalog_->paths())if(hidden.contains(path))paths<<path;
+        if(!hidden.isEmpty())for(const auto& path:catalog_->paths())if(hidden.contains(path)) {
+            paths<<path;
+            if(animation)delays.append(list_->cardDelay(path));
+        }
     }
     if(!animation) {
         if(!selected&&proxy_->filter().manualOrder&&catalog_->rowCount()>catalog_->fileCount())paths.removeDuplicates();
@@ -2092,7 +2118,7 @@ void MainWindow::convertFiles(bool selected) {
     }
     const bool reuse=statusFilter_->checkedId()==2;
     const bool quick=!paths.isEmpty()&&paths.size()<quickJobLimit&&!reuse;
-    if(animation)convertAnimationFiles(std::move(paths),reuse,quick);
+    if(animation)convertAnimationFiles(std::move(paths),std::move(delays),reuse,quick);
     else if(video)convertVideos(paths,reuse,quick);
     else convertPaths(paths,selectedTargets(),false,false,quick,reuse,quick);
 }

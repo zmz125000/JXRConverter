@@ -1160,7 +1160,7 @@ private slots:
         tab("statusSelected");window.findChild<QPushButton*>("deselectImages")->click();QCOMPARE(model->rowCount(),2);QVERIFY(selection->selectedRows().isEmpty());
         // Removing a local highlight changes the global selection, not the library.
         selection->select(model->index(0,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        auto* remove=window.findChild<QPushButton*>("removeSelected");QCOMPARE(remove->text(),QString("Remove selected"));remove->click();
+        auto* remove=window.findChild<QPushButton*>("removeSelected");QCOMPARE(remove->text(),QString("Remove"));remove->click();
         QCOMPARE(model->rowCount(),1);QCOMPARE(window.catalog()->rowCount(),3);
         tab("statusAll");QCOMPARE(selection->selectedRows().size(),1);
         tab("statusSelected");selection->select(model->index(0,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
@@ -1308,6 +1308,9 @@ private slots:
         QVERIFY(keyAt(0)!=keyAt(1));
         const auto duplicate=keyAt(1);
         QCOMPARE(window.catalog()->paths(),(QStringList{a,b}));
+        auto* convertSelected=window.findChild<QPushButton*>("convertSelected");
+        view->selectionModel()->select(model->index(1,0),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        QVERIFY(convertSelected->isEnabled());
 
         window.findChild<QTabWidget*>("settingsTabs")->setCurrentIndex(2);
         QCOMPARE(selected->text(),QString("Reorder"));
@@ -1322,12 +1325,32 @@ private slots:
         QCOMPARE(view->selectionModel()->selectedRows().first().data(Catalog::EntryRole).toString(),duplicate);
 
         window.findChild<QComboBox*>("animationFormat")->setCurrentIndex(int(jxrc::AnimationFormat::png));
+        auto openTiming=[&](int row) {
+            const auto rect=view->visualRect(model->index(row,0));
+            QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(rect.right()-78,rect.bottom()-22));
+            return view->findChild<QDoubleSpinBox*>("cardFrameTiming");
+        };
+        auto* timing=openTiming(2);
+        QVERIFY(timing&&timing->isVisible());QCOMPARE(timing->value(),1.);
+        timing->setValue(4.);
+        QTest::keyClick(timing,Qt::Key_Return);
+        QVERIFY(!timing->isVisible());
+        window.findChild<QCheckBox*>("animationMilliseconds")->setChecked(true);
+        QVERIFY(openTiming(2)->isVisible());QCOMPARE(timing->value(),250.);
+        QTest::keyClick(timing,Qt::Key_Escape);
+
         window.findChild<QLineEdit*>("outputDirectory")->setText(root("duplicate-cards-output"));
         QSignalSpy written(window.queue(),&ConversionQueue::outputFinished);
         window.findChild<QPushButton*>("convertVisible")->click();
         QTRY_COMPARE(written.size(),1);
         QFile encoded(written.first().at(2).toString());QVERIFY(encoded.open(QIODevice::ReadOnly));
-        QCOMPARE(encoded.readAll().count("fcTL"),3);
+        const auto apng=encoded.readAll();
+        QCOMPARE(apng.count("fcTL"),3);
+        const auto last=apng.lastIndexOf("fcTL");
+        QCOMPARE(apng.mid(last+24,4),QByteArray::fromHex("00010004"));
+        window.findChild<QDoubleSpinBox*>("animationFrameRate")->setValue(500.);
+        QVERIFY(openTiming(2)->isVisible());QCOMPARE(timing->value(),500.);
+        QTest::keyClick(timing,Qt::Key_Escape);
 
         clickCardButton(0,false);
         QCOMPARE(model->rowCount(),2);QCOMPARE(pathAt(0),b);QCOMPARE(pathAt(1),a);
@@ -1340,6 +1363,23 @@ private slots:
         window.findChild<QPushButton*>("statusAll")->click();
         QCOMPARE(model->rowCount(),2);
         QVERIFY(QFileInfo::exists(a));QVERIFY(QFileInfo::exists(b));
+
+        if(!QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
+            AnimationOutput gif;
+            gif.inputs={a,b};
+            gif.format=jxrc::AnimationFormat::gif;
+            gif.inputDelaysUs={200000,350000};
+            const auto output=root("card-timing.gif");
+            QVERIFY(!convertAnimation(std::filesystem::u8path(output.toUtf8().constData()),{},gif,[]{return false;},[](int){}));
+            QFile gifFile(output);QVERIFY(gifFile.open(QIODevice::ReadOnly));
+            const auto contents=gifFile.readAll();
+            const auto marker=QByteArray::fromHex("21f904");
+            const auto first=contents.indexOf(marker);
+            const auto second=contents.indexOf(marker,first+3);
+            QVERIFY(first>=0&&second>first);
+            QCOMPARE(contents.mid(first+4,2),QByteArray::fromHex("1400"));
+            QCOMPARE(contents.mid(second+4,2),QByteArray::fromHex("2300"));
+        }
     }
     void replacingFilteredSelection() {
         appSettings().clear();MainWindow window;window.show();
