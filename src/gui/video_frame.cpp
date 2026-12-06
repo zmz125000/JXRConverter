@@ -15,6 +15,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QProcess>
 #include <QPushButton>
@@ -218,7 +219,7 @@ Record videoMetadata(const VideoStream& stream) {
 
 class FramePreview final : public QWidget {
 public:
-    FramePreview() {
+    explicit FramePreview(std::function<void()> onClick = {}) : onClick_(std::move(onClick)) {
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
         setMinimumSize(160,90);
     }
@@ -229,6 +230,14 @@ public:
         update();
     }
 protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if(event->button()==Qt::LeftButton&&onClick_) {
+            onClick_();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.fillRect(rect(),palette().brush(QPalette::Base));
@@ -239,6 +248,7 @@ protected:
         painter.drawImage(target,image_);
     }
 private:
+    std::function<void()> onClick_;
     QImage image_;
     double aspect_=1;
 };
@@ -258,7 +268,7 @@ public:
         setObjectName("videoFrameDialog");
         auto* layout=new QVBoxLayout(this);
 
-        preview_=new FramePreview;
+        preview_=new FramePreview([this]{ if(play_->isEnabled())togglePlayback(); });
         preview_->setObjectName("videoFramePreview");
         layout->addWidget(preview_,1);
 
@@ -587,6 +597,7 @@ private:
     void setSeekEnabled(bool enabled) {
         seek_->setEnabled(enabled);
         time_->setEnabled(enabled);
+        preview_->setCursor(enabled?Qt::PointingHandCursor:Qt::ArrowCursor);
         for(auto* button:playbackButtons_)button->setEnabled(enabled);
     }
 
