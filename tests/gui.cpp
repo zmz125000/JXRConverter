@@ -792,6 +792,10 @@ private slots:
         const auto shown=[&]{return model->index(0,0).data().toString();};
         instant->setText("$vid");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-video.mkv"));
         instant->setText("$gif");QTRY_COMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-animated.png"));
+        // Classification only needed the animation header, so the offscreen
+        // record still has no full metadata.
+        const auto animatedRow=model->mapToSource(model->index(0,0));
+        QVERIFY(!window.catalog()->record(animatedRow.row()).inspected);
         instant->setText("$img");QTRY_COMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-still (1).png"));
         instant->setText("(1)");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-still (1).png"));
         instant->setText("still ( && $img");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-still (1).png"));
@@ -924,11 +928,12 @@ private slots:
         QStringList files;for(int i=0;i<3;++i)files.append(makeImage(root("auto-four-three"),QString::number(i)+".jpg",i==0?120:i==1?150:200,i==0?90:100,100));
         window.addPaths(files);QTRY_COMPARE(window.catalog()->rowCount(),3);QTRY_VERIFY(inspected(*window.catalog()));QTest::qWait(70);QCOMPARE(aspect->text(),QString("3:4"));
         automatic->setChecked(true);QTRY_COMPARE(aspect->text(),QString("4:3"));
-        window.catalog()->clear();QStringList mixed{makeImage(root("mixed-ar"),"a.jpg",160,90,100),makeImage(root("mixed-ar"),"b.jpg",120,90,100),makeImage(root("mixed-ar"),"c.jpg",90,120,100)};
-        window.addPaths(mixed);QTRY_COMPARE(window.catalog()->rowCount(),3);QTRY_VERIFY(inspected(*window.catalog()));QTest::qWait(100);QCOMPARE(aspect->text(),QString("4:3"));
-        // Auto off stops metadata work requested only for the initial sample.
-        Catalog model;model.setBackgroundMetadata(false);model.setAspectSampling(false);model.addPaths(files);QTRY_COMPARE(model.rowCount(),3);model.setBackgroundMetadata(false);QTest::qWait(50);QCOMPARE(model.metadataJobCount(),0);QVERIFY(!model.record(0).inspected);
-        model.setAspectSampling(true);QTRY_VERIFY(model.record(0).inspected&&model.record(1).inspected);QVERIFY(!model.record(2).inspected);
+        window.catalog()->clear();
+        const auto wide=makeImage(root("mixed-ar"),"b.jpg",160,90,100);
+        const auto square=makeImage(root("mixed-ar"),"a.jpg",100,100,100);
+        window.addPaths({wide,square});QTRY_COMPARE(window.catalog()->rowCount(),2);
+        QCOMPARE(window.filterModel()->index(0,0).data().toString(),QString("a.jpg"));
+        QTRY_COMPARE(aspect->text(),QString("1:1"));
     }
     void portraitGateAndToolbarJobActions() {
         appSettings().clear();
@@ -2038,8 +2043,22 @@ private slots:
         const auto info=inspect(path(sourceFile));
         QVERIFY(info.animated);
         QCOMPARE(info.hdr,hdr);
-        const auto thumb=readThumbnail(sourceFile,16);
+        Catalog catalog;
+        catalog.setBackgroundMetadata(false,true);
+        CatalogFilter filter;
+        filter.setSourceModel(&catalog);
+        Filter filename;
+        filename.filenameOnly=true;
+        filename.text="$gif";
+        filter.setFilter(filename);
+        catalog.addPaths({sourceFile});
+        QTRY_COMPARE(filter.rowCount(),1);
+        QVERIFY(!catalog.record(0).inspected);
+
+        Record thumbnailMetadata;
+        const auto thumb=readThumbnail(sourceFile,16,{},&thumbnailMetadata);
         QVERIFY(!thumb.isNull());
+        QCOMPARE(thumbnailMetadata.bytes,QFileInfo(sourceFile).size());
         QCOMPARE(thumb.width(),int(info.width));
         const auto first=thumb.pixelColor(0,0);
         QVERIFY(first.red()>first.green()&&first.red()>first.blue());

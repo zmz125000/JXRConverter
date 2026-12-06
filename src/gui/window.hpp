@@ -143,7 +143,7 @@ private:
     void updateBackgroundMetadata();
     void updatePresentation();
     void updateAutoThumbnailAspect();
-    void requestAspectSample(bool viewport = false);
+    void requestAspectSample();
     void setThumbnailAspect(int index);
     void updateCounts();
     void showLibraryMessage(const QString& message, int timeout = 0);
@@ -268,7 +268,7 @@ private:
     bool syncingSelection_ = false, bulkSelecting_ = false;
     bool jobHistoryLoaded_ = false, jobHistoryDirty_ = false;
     bool closeWhenIdle_ = false;
-    bool aspectSamplePending_ = false, aspectViewportSample_ = false, changingAspect_ = false;
+    bool aspectSamplePending_ = false, changingAspect_ = false;
     Qt::SortOrder sortOrder_ = Qt::AscendingOrder;
 };
 }

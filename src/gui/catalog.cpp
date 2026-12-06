@@ -19,8 +19,14 @@
 #include <algorithm>
 #include <cmath>
 #include <QLocale>
+#include <QtEndian>
 
 namespace jxrc::gui {
+struct ImageSourceBuffer {
+    std::vector<uint8_t> bytes;
+    qint64 fileSize = 0;
+    QDateTime created, modified;
+};
 namespace {
 QString key(const QString& path) {
     // Imports are already canonical. Do not stat SMB files again for model keys.
@@ -77,6 +83,7 @@ bool enclosedFilenameGroup(QStringView expression) {
 }
 void keepBasicFileMetadata(Record& updated,const Record& original) {
     updated.video=original.video;
+    updated.animationHeader=original.animationHeader;
     if(updated.path.isEmpty())updated.path=original.path;
     if(updated.name.isEmpty())updated.name=original.name;
     if(updated.format.isEmpty())updated.format=original.format;
@@ -104,11 +111,111 @@ namespace {
 void checkCancelled(const std::function<bool()>& cancelled) {
     if(cancelled&&cancelled())throw std::runtime_error("Image read cancelled");
 }
-struct SourceBuffer {
-    std::vector<uint8_t> bytes;
-    QDateTime created, modified;
-};
-SourceBuffer readSource(const QString& path,const std::function<bool()>& cancelled,QSemaphore* sourceReadSlots,bool wantMetadata=true) {
+std::optional<bool> probeAnimationHeader(const QString& path,const std::function<bool()>& cancelled,QSemaphore* readSlots) {
+    readSlots->acquire();
+    QSemaphoreReleaser releaseReadSlot(readSlots);
+    if(cancelled())return {};
+    QFile file(path);
+    if(!file.open(QIODevice::ReadOnly))return {};
+    const auto header=file.read(32);
+    if(header.startsWith("\xff\xd8\xff"))return false; // A JPEG can have a mismatched suffix.
+    if(header.startsWith("\x89PNG\r\n\x1a\n")) {
+        // acTL precedes IDAT. Skip ancillary payloads using their chunk lengths.
+        if(!file.seek(8))return {};
+        const auto fileSize=file.size();
+        for(int i=0;i<128&&!cancelled();++i) {
+            const auto chunk=file.read(8);
+            if(chunk.size()!=8)return {};
+            const auto length=qFromBigEndian<quint32>(chunk.constData());
+            const auto type=QByteArrayView(chunk).sliced(4);
+            if(length>0x7fffffffu||qint64(length)+4>fileSize-file.pos())return {};
+            if(i==0&&(type!="IHDR"||length!=13))return {};
+            if(type=="IDAT")return false;
+            if(type=="acTL") {
+                const auto control=length==8?file.read(8):QByteArray{};
+                if(control.size()==8&&qFromBigEndian<quint32>(control.constData()))return true;
+                return {};
+            }
+            if(type=="IEND"||!file.seek(file.pos()+length+4))return {};
+        }
+        return {};
+    }
+    const QByteArrayView bytes(header);
+    if(bytes.size()>=20&&bytes.first(4)=="RIFF"&&bytes.sliced(8,4)=="WEBP") {
+        const auto chunk=bytes.sliced(12,4);
+        if(chunk=="VP8 "||chunk=="VP8L")return false;
+        if(chunk=="VP8X"&&bytes.size()>=30&&qFromLittleEndian<quint32>(bytes.data()+16)==10)
+            return (quint8(bytes[20])&0x02)!=0;
+        return {};
+    }
+    if(bytes.size()>=16&&bytes.sliced(4,4)=="ftyp") {
+        const auto size=qFromBigEndian<quint32>(bytes.data());
+        if(size<16||size>4096||size%4||!file.seek(8))return {};
+        const auto brands=file.read(size-8);
+        if(brands.size()!=size-8)return {};
+        bool still=false;
+        for(qsizetype i=0;i<brands.size();i+=4) {
+            if(i==4)continue; // Minor version, not a brand.
+            const auto brand=QByteArrayView(brands).sliced(i,4);
+            if(brand=="avis"||brand=="msf1"||brand=="hevc"||brand=="hevx"||brand=="hevm"||brand=="hevs")return true;
+            still|=brand=="avif"||brand=="mif1"||brand=="heic"||brand=="heix"||brand=="heim"||brand=="heis";
+        }
+        if(still)return false;
+        return {};
+    }
+    if(header.startsWith("\xff\x0a")||header.startsWith(QByteArrayView("\0\0\0\x0cJXL \r\n\x87\n",12))) {
+        // JPEG XL carries its animation bit in Basic Info. The inspector can
+        // return Basic Info from a prefix even if the frame data is incomplete.
+        if(!file.seek(0))return {};
+        const auto prefix=file.read(64*1024);
+        if(cancelled())return {};
+        try {
+            const auto* first=reinterpret_cast<const uint8_t*>(prefix.constData());
+            const auto info=inspect_bytes(std::vector<uint8_t>(first,first+prefix.size()));
+            if(info.format=="JXL")return info.animated;
+        } catch(const std::exception&) {
+            // The bounded prefix was inconclusive.
+        }
+    }
+    return {};
+}
+void readGifFirstFrame(QFile& file,std::vector<uint8_t>& bytes,const std::function<bool()>& cancelled) {
+    const auto append=[&](size_t count) {
+        checkCancelled(cancelled);
+        if(count>512u*1024*1024-bytes.size())throw std::runtime_error("GIF first frame exceeds 512 MiB");
+        const auto start=bytes.size();
+        bytes.resize(start+count);
+        if(file.read(reinterpret_cast<char*>(bytes.data()+start),qint64(count))!=qint64(count))
+            throw std::runtime_error("Truncated GIF first frame");
+    };
+    const auto tableBytes=[](unsigned flags){return flags&0x80?size_t(6)<<(flags&7):0;};
+    const auto subBlocks=[&]{
+        for(;;) {
+            append(1);
+            const auto count=bytes.back();
+            if(!count)return;
+            append(count);
+        }
+    };
+    append(13);
+    append(tableBytes(bytes[10]));
+    for(;;) {
+        append(1);
+        const auto type=bytes.back();
+        if(type==0x21) {
+            append(1); // Extension label.
+            subBlocks();
+        } else if(type==0x2c) {
+            append(9); // Image descriptor.
+            append(tableBytes(bytes.back())+1); // Local table and LZW code size.
+            subBlocks();
+            bytes.push_back(0x3b);
+            return;
+        } else throw std::runtime_error("Missing or invalid GIF first frame");
+    }
+}
+ImageSourceBuffer readSource(const QString& path,const std::function<bool()>& cancelled,QSemaphore* sourceReadSlots,
+                             bool wantMetadata=true,bool firstGifFrame=false) {
     // Bound open source handles without serializing all input on fast storage.
     // Release the read slot before decoding so all six workers can decode.
     if(sourceReadSlots)sourceReadSlots->acquire();
@@ -116,9 +223,18 @@ SourceBuffer readSource(const QString& path,const std::function<bool()>& cancell
     checkCancelled(cancelled);
     QFile file(path);if(!file.open(QIODevice::ReadOnly))throw std::runtime_error(file.errorString().toStdString());
     const qint64 length=file.size();
-    if(length<=0||length>512LL*1024*1024)throw std::runtime_error("Input must be 1 byte to 512 MiB");
-    SourceBuffer source;auto& bytes=source.bytes;bytes.resize(static_cast<size_t>(length));
+    ImageSourceBuffer source;
+    source.fileSize=length;
     if(wantMetadata){source.modified=file.fileTime(QFileDevice::FileModificationTime).toLocalTime();source.created=file.fileTime(QFileDevice::FileBirthTime).toLocalTime();}
+    if(firstGifFrame) {
+        const auto magic=file.peek(6);
+        if(magic=="GIF87a"||magic=="GIF89a") {
+            readGifFirstFrame(file,source.bytes,cancelled);
+            return source;
+        }
+    }
+    if(length<=0||length>512LL*1024*1024)throw std::runtime_error("Input must be 1 byte to 512 MiB");
+    auto& bytes=source.bytes;bytes.resize(static_cast<size_t>(length));
     for(size_t offset=0;offset<bytes.size();) {
         checkCancelled(cancelled);
         const auto count=file.read(reinterpret_cast<char*>(bytes.data()+offset),qint64(std::min<size_t>(256*1024,bytes.size()-offset)));
@@ -127,10 +243,10 @@ SourceBuffer readSource(const QString& path,const std::function<bool()>& cancell
     }
     file.close();checkCancelled(cancelled);return source;
 }
-Record metadataFromBytes(const QString& path,const SourceBuffer& source,const std::function<bool()>& cancelled,const ImageInfo* sourceInfo=nullptr) {
+Record metadataFromBytes(const QString& path,const ImageSourceBuffer& source,const std::function<bool()>& cancelled,const ImageInfo* sourceInfo=nullptr) {
     const auto& bytes=source.bytes;
     Record r;if(cancelled&&cancelled())return r; r.path = path; QFileInfo file(path);
-    r.name = file.fileName(); r.bytes = qint64(bytes.size()); r.modified = source.modified; r.created = source.created;
+    r.name = file.fileName(); r.bytes = source.fileSize; r.modified = source.modified; r.created = source.created;
     r.format = file.suffix().toUpper();
     try {
         if(cancelled&&cancelled())return r;
@@ -165,8 +281,8 @@ Record metadataFromBytes(const QString& path,const SourceBuffer& source,const st
     }
     r.inspected = true; return r;
 }
-}
-Record readMetadata(const QString& path,const std::function<bool()>& cancelled,QSemaphore* sourceReadSlots) {
+Record readMetadataWithBuffer(const QString& path,const std::function<bool()>& cancelled,QSemaphore* sourceReadSlots,
+                              std::shared_ptr<ImageSourceBuffer>& reusableSource,size_t reusableLimit) {
     try {
         if(supportedVideoFile(path)) {
             if(sourceReadSlots)sourceReadSlots->acquire();
@@ -176,7 +292,10 @@ Record readMetadata(const QString& path,const std::function<bool()>& cancelled,Q
             keepBasicFileMetadata(metadata,fileRecord(path,QFileInfo(path),true));
             return metadata;
         }
-        return metadataFromBytes(path,readSource(path,cancelled,sourceReadSlots),cancelled);
+        auto source=readSource(path,cancelled,sourceReadSlots);
+        auto metadata=metadataFromBytes(path,source,cancelled);
+        if(source.bytes.size()<=reusableLimit)reusableSource=std::make_shared<ImageSourceBuffer>(std::move(source));
+        return metadata;
     }
     catch(const std::exception& e) {
         Record result;if(cancelled&&cancelled())return result;
@@ -184,14 +303,7 @@ Record readMetadata(const QString& path,const std::function<bool()>& cancelled,Q
         result.inspected=true;result.metadataWarning=QString::fromUtf8(e.what());return result;
     }
 }
-QImage readThumbnail(const QString& path,int edge,const std::function<bool()>& cancelled,Record* metadata,QSemaphore* sourceReadSlots) {
-    if(supportedVideoFile(path)) {
-        if(sourceReadSlots)sourceReadSlots->acquire();
-        QSemaphoreReleaser releaseReadSlot(sourceReadSlots);
-        checkCancelled(cancelled);
-        return readVideoThumbnail(path,edge,cancelled,metadata);
-    }
-    const auto source=readSource(path,cancelled,sourceReadSlots,metadata!=nullptr);
+QImage thumbnailFromBytes(const QString& path,const ImageSourceBuffer& source,int edge,const std::function<bool()>& cancelled,Record* metadata) {
     Preview image;ImageInfo info;
     try {image=preview_bytes(source.bytes,std::min(edge,768),metadata?&info:nullptr,cancelled);}
     catch(const std::exception& error) {
@@ -224,6 +336,21 @@ QImage readThumbnail(const QString& path,int edge,const std::function<bool()>& c
     }
     if(metadata)*metadata=metadataFromBytes(path,source,cancelled,&info);
     return QImage(image.rgba.data(),int(image.width),int(image.height),int(image.width)*4,QImage::Format_RGBA8888).copy();
+}
+}
+Record readMetadata(const QString& path,const std::function<bool()>& cancelled,QSemaphore* sourceReadSlots) {
+    std::shared_ptr<ImageSourceBuffer> unused;
+    return readMetadataWithBuffer(path,cancelled,sourceReadSlots,unused,0);
+}
+QImage readThumbnail(const QString& path,int edge,const std::function<bool()>& cancelled,Record* metadata,QSemaphore* sourceReadSlots) {
+    if(supportedVideoFile(path)) {
+        if(sourceReadSlots)sourceReadSlots->acquire();
+        QSemaphoreReleaser releaseReadSlot(sourceReadSlots);
+        checkCancelled(cancelled);
+        return readVideoThumbnail(path,edge,cancelled,metadata);
+    }
+    const bool gif=QFileInfo(path).suffix().compare("gif",Qt::CaseInsensitive)==0;
+    return thumbnailFromBytes(path,readSource(path,cancelled,sourceReadSlots,metadata!=nullptr,gif),edge,cancelled,metadata);
 }
 Catalog::Catalog(QObject* parent, int thumbnailCacheKiB) : QAbstractTableModel(parent) {
     cache_.setMaxCost(std::max(1,thumbnailCacheKiB));
@@ -430,11 +557,8 @@ void Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
 bool Catalog::metadataWanted(const QString& path) const {
     if(backgroundMetadata_||visibleThumbnails_.contains(path))return true;
     if(animationFilterMetadata_&&pendingAnimationMetadata_.contains(path))return true;
-    // The first two entries are used by automatic grid aspect detection.
-    if(aspectSampling_)for(int row=0;row<std::min(2,int(records_.size()));++row)if(records_[row].path==path)return true;
     return false;
 }
-void Catalog::setAspectSampling(bool enabled) {aspectSampling_=enabled;setBackgroundMetadata(backgroundMetadata_,animationFilterMetadata_);}
 void Catalog::setBackgroundMetadata(bool enabled,bool animationFilter) {
     backgroundMetadata_=enabled;
     animationFilterMetadata_=animationFilter;
@@ -453,33 +577,47 @@ void Catalog::pumpMetadata() {
     auto standalone=[this](int row) {
         // A visible thumbnail supplies metadata from its source buffer. Only
         // failed thumbnails need a separate metadata fallback.
-        return row>=0&&!records_[row].inspected&&(!visibleThumbnails_.contains(records_[row].path)||records_[row].thumbnailFailed);
+        if(row<0||records_[row].inspected)return false;
+        const auto& record=records_[row];
+        return !thumbnailJobs_.contains(record.path)&&(!visibleThumbnails_.contains(record.path)||record.thumbnailFailed);
     };
     for(const auto& candidate:visibleThumbnails_) {
         const int row=find(candidate);if(standalone(row)&&!records_[row].video){path=candidate;break;}
     }
-    if(path.isEmpty()&&aspectSampling_)for(int row=0;row<std::min(2,int(records_.size()));++row)if(standalone(row)){path=records_[row].path;break;}
     if(path.isEmpty()&&backgroundMetadata_)while(!metadataQueue_.isEmpty()) {
         const auto candidate=metadataQueue_.takeFirst();const int row=find(candidate);
         if(standalone(row)){path=candidate;break;}
     }
-    if(path.isEmpty()&&animationFilterMetadata_)for(const auto& candidate:pendingAnimationMetadata_) {
+    const bool animationOnly=path.isEmpty()&&animationFilterMetadata_;
+    if(animationOnly)for(const auto& candidate:pendingAnimationMetadata_)
         if(standalone(find(candidate))){path=candidate;break;}
-    }
     if(path.isEmpty())return;
     const auto epoch=epoch_;auto token=std::make_shared<std::atomic_bool>(true);
     metadataToken_=token;metadataPath_=path;
-    metadataTask_=QRunnable::create([this,path,epoch,token] {
+    const auto reusableLimit=pendingAnimationMetadata_.contains(path)?size_t(animationSources_.maxCost())*1024:0;
+    metadataTask_=QRunnable::create([this,path,epoch,token,reusableLimit,animationOnly] {
         const auto cancelled=[epoch,token]{return !epoch->load()||!token->load();};
-        Record result;if(!cancelled())result=readMetadata(path,cancelled,&sourceReadSlots_);
-        QMetaObject::invokeMethod(this,[this,path,epoch,token,result=std::move(result)]() mutable {
+        std::shared_ptr<ImageSourceBuffer> source;
+        Record result;
+        if(animationOnly)result.animationHeader=probeAnimationHeader(path,cancelled,&sourceReadSlots_);
+        else if(!cancelled())result=readMetadataWithBuffer(path,cancelled,&sourceReadSlots_,source,reusableLimit);
+        QMetaObject::invokeMethod(this,[this,path,epoch,token,result=std::move(result),source=std::move(source),animationOnly]() mutable {
             delete metadataTask_;metadataTask_=nullptr;metadataToken_.reset();metadataPath_.clear();
             const int row=find(path);
             if(epoch->load()&&token->load()&&row>=0) {
-                auto& old=records_[row];keepBasicFileMetadata(result,old);result.status=old.status;result.error=old.error;result.thumbnailPending=old.thumbnailPending;result.thumbnailFailed=old.thumbnailFailed;
-                old=std::move(result);pendingAnimationMetadata_.remove(path);emit dataChanged(index(row,0),index(row,ColumnCount-1));notifyDuplicates(row,row);
+                if(source) {
+                    const auto cost=(source->bytes.size()+1023)/1024;
+                    animationSources_.insert(path,new std::shared_ptr<ImageSourceBuffer>(std::move(source)),qsizetype(cost));
+                }
+                auto& old=records_[row];
+                if(animationOnly)old.animationHeader=result.animationHeader;
+                else {
+                    keepBasicFileMetadata(result,old);result.status=old.status;result.error=old.error;result.thumbnailPending=old.thumbnailPending;result.thumbnailFailed=old.thumbnailFailed;
+                    old=std::move(result);
+                }
+                pendingAnimationMetadata_.remove(path);emit dataChanged(index(row,0),index(row,ColumnCount-1));notifyDuplicates(row,row);
             }
-            pumpMetadata();
+            pumpThumbnails();pumpMetadata();
         },Qt::QueuedConnection);
     });
     metadataTask_->setAutoDelete(false);workers_.start(metadataTask_,0);
@@ -498,7 +636,7 @@ void Catalog::clearLibrary() {
 }
 void Catalog::clear() {
     epoch_->store(false);epoch_=std::make_shared<std::atomic_bool>(true);
-    cancelScans();metadataQueue_.clear();pendingAnimationMetadata_.clear();visibleThumbnails_.clear();cancelMetadata();
+    cancelScans();metadataQueue_.clear();pendingAnimationMetadata_.clear();animationSources_.clear();visibleThumbnails_.clear();cancelMetadata();
     for(const auto& path:thumbnailJobs_.keys())cancelThumbnail(path);
     beginResetModel();records_.clear();duplicates_.clear();rowsByPath_.clear();rowIndexValid_=false;known_.clear();videoPaths_.clear();artifacts_.clear();artifactOnly_.clear();cache_.clear();endResetModel();
     emit scanStateChanged(false);
@@ -562,16 +700,23 @@ void Catalog::pumpThumbnails() {
         const int row=find(path);if(row<0)continue;
         auto& record=records_[row];
         if(cache_.contains(path)||record.thumbnailFailed||thumbnailJobs_.contains(path))continue;
+        // The animation filter can inspect a source before the grid can show it.
+        if(path==metadataPath_&&pendingAnimationMetadata_.contains(path))continue;
+        const auto* buffered=animationSources_.object(path);
+        auto source=buffered?*buffered:std::shared_ptr<ImageSourceBuffer>{};
         record.thumbnailPending=true;
         auto token=std::make_shared<std::atomic_bool>(true);thumbnailJobs_.insert(path,token);
-        // Capture only the path and cancellation token. Opening the file and
-        // constructing its decoder happen inside readThumbnail, after this
-        // runnable starts and checks cancellation.
+        // Reuse metadata's buffer when available. Otherwise open the source
+        // only after the runnable starts and checks cancellation.
         const int edge=thumbnailEdge_;const bool collectMetadata=!record.inspected;
-        auto* task=QRunnable::create([this,path,token,edge,collectMetadata] {
+        auto* task=QRunnable::create([this,path,token,edge,collectMetadata,source=std::move(source)] {
             QImage image;QString error;Record metadata;
             if(token->load()) {
-                try {image=readThumbnail(path,edge,[token]{return !token->load();},collectMetadata?&metadata:nullptr,&sourceReadSlots_);}
+                try {
+                    const auto cancelled=[token]{return !token->load();};
+                    image=source?thumbnailFromBytes(path,*source,edge,cancelled,nullptr)
+                                :readThumbnail(path,edge,cancelled,collectMetadata?&metadata:nullptr,&sourceReadSlots_);
+                }
                 catch(const std::exception& e) {
                     error=QString::fromUtf8(e.what());
                     if(collectMetadata&&supportedVideoFile(path))metadata.inspected=true;
@@ -584,6 +729,7 @@ void Catalog::pumpThumbnails() {
                 if(row>=0) {
                     auto& r=records_[row];r.thumbnailPending=false;
                     if(token->load()) {
+                        animationSources_.remove(path);
                         const bool updated=metadata.inspected&&!r.inspected;
                         if(updated){keepBasicFileMetadata(metadata,r);metadata.status=r.status;metadata.error=r.error;r=std::move(metadata);pendingAnimationMetadata_.remove(path);}
                         r.thumbnailFailed=image.isNull();
@@ -633,6 +779,7 @@ void Catalog::removePaths(const QStringList& paths) {
     for(int i=records_.size()-1;i>=0;--i)if(removal.contains(records_[i].path)) {
         const auto path=records_[i].path;
         pendingAnimationMetadata_.remove(path);
+        animationSources_.remove(path);
         visibleThumbnails_.removeAll(path);cancelThumbnail(path);
         beginRemoveRows({},i,i);videoPaths_.remove(path);artifacts_.remove(path);artifactOnly_.remove(path);records_.removeAt(i);rowIndexValid_=false;known_.remove(key(path));cache_.remove(path);endRemoveRows();
     }
@@ -733,6 +880,7 @@ void CatalogFilter::setFilter(const Filter& filter) {
 CatalogFilter::MediaType CatalogFilter::mediaType(const Record& record) {
     if(record.video)return MediaType::video;
     if(record.animated||animationFilename(record.path))return MediaType::animation;
+    if(record.animationHeader.has_value())return *record.animationHeader?MediaType::animation:MediaType::image;
     if(!record.inspected&&mayBeAnimatedImage(record.path))return MediaType::unknown;
     return MediaType::image;
 }
