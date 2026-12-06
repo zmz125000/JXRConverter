@@ -386,9 +386,6 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(list_,&FileListView::fileReordered,this,&MainWindow::reorderSelected);
     connect(table_,&FileTableView::fileReordered,this,&MainWindow::reorderSelected);
     connect(list_,&FileListView::duplicateCard,this,&MainWindow::addSelectedEntry);
-    connect(list_,&FileListView::removeCard,this,[this](const QModelIndex& index){
-        if(statusFilter_->checkedId()==1)removeSelectedEntries({index.data(Catalog::EntryRole).toString()});
-    });
     auto* selectAll=new QPushButton("Select all");selectAll->setObjectName("selectAllImages");actionsLayout->addWidget(selectAll);
     connect(selectAll,&QPushButton::clicked,this,&MainWindow::selectVisible);
     auto* deselect=new QPushButton("Deselect");deselect->setObjectName("deselectImages");actionsLayout->addWidget(deselect);connect(deselect,&QPushButton::clicked,this,&MainWindow::clearImageSelection);
@@ -932,7 +929,7 @@ QWidget* MainWindow::buildAnimationControls() {
     animationEdge_->setSpecialValueText("Original size");
     animationEdge_->setSuffix(" px");
     animationAsVideo_=check("Output as video","animationAsVideo");
-    animationAsVideo_->setToolTip("Use the Video tab’s output settings for a silent video. Each still is encoded as one frame.");
+    animationAsVideo_->setToolTip("Use the Video tab’s output settings for a silent video. Every frame uses the global frame timing.");
     form->addRow(animationAsVideo_);
     animationGifIndexedColor_=check("Optimize GIF indexed color","animationGifIndexedColor",AnimationOutput{}.gifIndexedColor);
     animationGifIndexedColor_->setToolTip("Build an optimized color palette for each frame. Off uses a fixed palette for all frames.");

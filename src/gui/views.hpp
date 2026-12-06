@@ -5,11 +5,11 @@
 #include <QStyledItemDelegate>
 #include <QTableView>
 class QPropertyAnimation;
-class QDoubleSpinBox;
 
 namespace jxrc::gui {
 void revealFile(const QString& path);
 class FileReorder;
+class CardTimingField;
 class FileListView : public QListView {
     Q_OBJECT
 public:
@@ -28,7 +28,6 @@ signals:
     void pathsDropped(const QStringList& paths);
     void fileReordered(const QSet<QString>& entries, const QString& target, bool after);
     void duplicateCard(const QModelIndex& index);
-    void removeCard(const QModelIndex& index);
     void bulkSelectionChanged(bool selecting);
     void viewportChanged();
 protected:
@@ -42,7 +41,8 @@ protected:
     void dropEvent(QDropEvent*) override;
 private:
     bool handleCardAction(QEvent* event);
-    void editCardTiming(const QModelIndex& index);
+    void finishCardTiming();
+    void updateCardTimingFields();
     void updateCellSize();
     FileReorder* reorder_;
     bool grid_ = true;
@@ -56,9 +56,7 @@ private:
     bool inBaseResize_ = false;
     QPersistentModelIndex pressedCard_;
     int pressedAction_ = 0;
-    QDoubleSpinBox* timingEditor_ = nullptr;
-    QPersistentModelIndex timingCard_;
-    double initialTimingValue_ = 0.;
+    QHash<QPersistentModelIndex,CardTimingField*> timingFields_;
 };
 class FileTableView : public QTableView {
     Q_OBJECT
@@ -102,9 +100,10 @@ public:
     double aspect = 1.0;
     bool fill = false;
     bool cardActions = false;
-    bool cardTiming = false, timingMilliseconds = false;
+    bool cardTimingEditable = false, timingMilliseconds = false;
     unsigned defaultDelay = 1000000, minimumDelay = 1000;
     QHash<QString,unsigned> cardDelays;
+    mutable QSet<QPersistentModelIndex> paintedTimingCards;
     int thumbnailHeight() const { return qRound(edge/aspect); }
     void paint(QPainter*, const QStyleOptionViewItem&, const QModelIndex&) const override;
     QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override;

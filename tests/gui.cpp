@@ -1295,14 +1295,18 @@ private slots:
         auto* view=window.findChild<FileListView*>();
         const auto pathAt=[&](int row){return model->index(row,0).data(Catalog::PathRole).toString();};
         const auto keyAt=[&](int row){return model->index(row,0).data(Catalog::EntryRole).toString();};
-        auto clickCardButton=[&](int row,bool add){
+        auto copyCard=[&](int row){
             const auto rect=view->visualRect(model->index(row,0));
             QVERIFY(rect.isValid());
             QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,
-                QPoint(rect.right()-(add?22:48),rect.bottom()-22));
+                QPoint(rect.right()-22,rect.bottom()-22));
+        };
+        auto removeCard=[&](int row){
+            view->selectionModel()->select(model->index(row,0),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+            window.findChild<QPushButton*>("removeSelected")->click();
         };
         QTRY_VERIFY(view->visualRect(model->index(0,0)).isValid());
-        clickCardButton(0,true);
+        copyCard(0);
         QCOMPARE(model->rowCount(),3);
         QCOMPARE(pathAt(0),a);QCOMPARE(pathAt(1),a);QCOMPARE(pathAt(2),b);
         QVERIFY(keyAt(0)!=keyAt(1));
@@ -1325,19 +1329,74 @@ private slots:
         QCOMPARE(view->selectionModel()->selectedRows().first().data(Catalog::EntryRole).toString(),duplicate);
 
         window.findChild<QComboBox*>("animationFormat")->setCurrentIndex(int(jxrc::AnimationFormat::png));
-        auto openTiming=[&](int row) {
+        auto timingAt=[&](int row) -> QDoubleSpinBox* {
             const auto rect=view->visualRect(model->index(row,0));
-            QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(rect.right()-78,rect.bottom()-22));
-            return view->findChild<QDoubleSpinBox*>("cardFrameTiming");
+            auto* child=view->viewport()->childAt(QPoint(rect.right()-78,rect.bottom()-22));
+            return child?qobject_cast<QDoubleSpinBox*>(child->parentWidget()):nullptr;
         };
-        auto* timing=openTiming(2);
-        QVERIFY(timing&&timing->isVisible());QCOMPARE(timing->value(),1.);
-        timing->setValue(4.);
-        QTest::keyClick(timing,Qt::Key_Return);
-        QVERIFY(!timing->isVisible());
+        QTRY_VERIFY(timingAt(2));
+        auto* timing=timingAt(2);
+        QVERIFY(timingAt(1)&&timingAt(1)!=timing);
+        QVERIFY(timing->isVisible());QCOMPARE(timing->value(),1.);
+        const auto card=view->visualRect(model->index(2,0));
+        QCOMPARE(timing->geometry(),QRect(card.right()-111,card.bottom()-33,74,22));
+        auto* editor=timing->findChild<QLineEdit*>();
+        QVERIFY(editor);
+        QVERIFY(editor->alignment().testFlag(Qt::AlignLeft));
+        const auto textBounds=timing->rect().adjusted(4,2,-4,-2);
+        QCOMPARE(editor->geometry(),textBounds);
+        QTest::mouseClick(editor,Qt::LeftButton);
+        editor->selectAll();
+        QTest::keyClicks(editor,"4");
+        QTest::keyClick(editor,Qt::Key_Return);
+        QCOMPARE(timingAt(2),timing);
+        QCOMPARE(timing->value(),4.);
         window.findChild<QCheckBox*>("animationMilliseconds")->setChecked(true);
-        QVERIFY(openTiming(2)->isVisible());QCOMPARE(timing->value(),250.);
-        QTest::keyClick(timing,Qt::Key_Escape);
+        QTRY_COMPARE(timing->value(),250.);
+        timing->setLocale(QLocale::c());
+        QTest::mouseClick(editor,Qt::LeftButton);
+        editor->selectAll();
+        QTest::keyClicks(editor,"123456.789");
+        QCOMPARE(editor->text(),QString("123456.789"));
+        QTRY_VERIFY(editor->rect().contains(editor->inputMethodQuery(Qt::ImCursorRectangle).toRect().center()));
+        auto textPalette=editor->palette();
+        textPalette.setColor(QPalette::Text,Qt::magenta);
+        editor->setPalette(textPalette);
+        const auto textIsClipped=[&] {
+            const auto image=timing->grab().toImage();
+            const qreal scale=image.devicePixelRatio();
+            bool hasText=false;
+            for(int y=0;y<image.height();++y)for(int x=0;x<image.width();++x) {
+                const auto pixel=image.pixelColor(x,y);
+                if(pixel.red()<200||pixel.green()>80||pixel.blue()<200)continue;
+                if(!textBounds.contains(QPoint(int(x/scale),int(y/scale))))return false;
+                hasText=true;
+            }
+            return hasText;
+        };
+        QVERIFY(textIsClipped());
+        QTest::keyClick(editor,Qt::Key_Return);
+        view->setFocus();
+        QVERIFY(textIsClipped());
+        QTest::mouseClick(editor,Qt::LeftButton);
+        editor->selectAll();
+        QTest::keyClicks(editor,"250");
+        QTest::keyClick(editor,Qt::Key_Return);
+        editor->selectAll();
+        QTest::keyClicks(editor,"300");
+        QTest::keyClick(editor,Qt::Key_Escape);
+        QCOMPARE(timing->value(),250.);
+
+        view->setLayoutDirection(Qt::RightToLeft);
+        QTRY_VERIFY(editor->alignment().testFlag(Qt::AlignRight));
+        view->unsetLayoutDirection();
+
+        auto* asVideo=window.findChild<QCheckBox*>("animationAsVideo");
+        asVideo->setChecked(true);
+        QTRY_VERIFY(!timing->isEnabled());
+        asVideo->setChecked(false);
+        QTRY_VERIFY(timing->isEnabled());
+        QCOMPARE(timing->value(),250.);
 
         window.findChild<QLineEdit*>("outputDirectory")->setText(root("duplicate-cards-output"));
         QSignalSpy written(window.queue(),&ConversionQueue::outputFinished);
@@ -1349,16 +1408,16 @@ private slots:
         const auto last=apng.lastIndexOf("fcTL");
         QCOMPARE(apng.mid(last+24,4),QByteArray::fromHex("00010004"));
         window.findChild<QDoubleSpinBox*>("animationFrameRate")->setValue(500.);
-        QVERIFY(openTiming(2)->isVisible());QCOMPARE(timing->value(),500.);
-        QTest::keyClick(timing,Qt::Key_Escape);
+        QTRY_VERIFY(timingAt(2));
+        QTRY_COMPARE(timingAt(2)->value(),500.);
 
-        clickCardButton(0,false);
+        removeCard(0);
         QCOMPARE(model->rowCount(),2);QCOMPARE(pathAt(0),b);QCOMPARE(pathAt(1),a);
-        clickCardButton(1,true);
+        copyCard(1);
         QCOMPARE(model->rowCount(),3);
-        clickCardButton(2,false);
+        removeCard(2);
         QCOMPARE(model->rowCount(),2);QCOMPARE(pathAt(0),b);QCOMPARE(pathAt(1),a);
-        clickCardButton(1,false);
+        removeCard(1);
         QCOMPARE(model->rowCount(),1);QCOMPARE(pathAt(0),b);
         window.findChild<QPushButton*>("statusAll")->click();
         QCOMPARE(model->rowCount(),2);

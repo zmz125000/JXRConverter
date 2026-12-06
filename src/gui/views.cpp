@@ -13,6 +13,7 @@
 #include <QScopedValueRollback>
 #include <QStyleOptionButton>
 #include <QDoubleSpinBox>
+#include <QLineEdit>
 #include <QShortcut>
 #include <QPropertyAnimation>
 #include <QAbstractProxyModel>
@@ -28,6 +29,7 @@
 #include <QDBusPendingCallWatcher>
 #endif
 #include <algorithm>
+#include <utility>
 
 namespace jxrc::gui {
 void revealFile(const QString& path) {
@@ -127,18 +129,61 @@ bool scrollWheel(QAbstractItemView* view,QWheelEvent* event,bool smooth,QPropert
 }
 QStringList paths(const QMimeData* mime) {QStringList out;for(const auto& url:mime->urls())if(url.isLocalFile())out<<url.toLocalFile();return out;}
 constexpr int cardActionSize=22;
-QRect cardActionRect(const QRect& item,int action) {
+QRect cardCopyRect(const QRect& item) {
     constexpr int inset=11;
-    constexpr int gap=4;
-    return {item.right()-inset-cardActionSize-(action==2?cardActionSize+gap:0),
+    return {item.right()-inset-cardActionSize,
             item.bottom()-inset-cardActionSize,cardActionSize,cardActionSize};
 }
 QRect cardTimingRect(const QRect& item) {
-    const auto remove=cardActionRect(item,2);
-    const int left=std::max(item.left()+10,remove.left()-78);
-    return {left,remove.top(),remove.left()-4-left,remove.height()};
+    const auto copy=cardCopyRect(item);
+    const int left=std::max(item.left()+10,copy.left()-78);
+    return {left,copy.top(),copy.left()-4-left,copy.height()};
 }
 }
+class CardTimingField : public QDoubleSpinBox {
+public:
+    explicit CardTimingField(QWidget* parent):QDoubleSpinBox(parent) {
+        setButtonSymbols(NoButtons);
+        setKeyboardTracking(false);
+        lineEdit()->setFrame(false);
+        lineEdit()->setStyleSheet("padding: 0; border: 0; background: transparent;");
+    }
+    unsigned minimumDelay = 0;
+    double committedValue = 0.;
+protected:
+    bool event(QEvent* event) override {
+        const bool handled=QDoubleSpinBox::event(event);
+        switch(event->type()) {
+        case QEvent::Resize:
+        case QEvent::Show:
+        case QEvent::StyleChange:
+        case QEvent::LayoutDirectionChange:
+            // The child clips its own text and selection to this area, inside the painted border.
+            lineEdit()->setGeometry(rect().adjusted(4,2,-4,-2));
+            break;
+        default:break;
+        }
+        return handled;
+    }
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(palette().mid().color());
+        painter.setBrush(palette().base());
+        painter.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),4,4);
+    }
+    void wheelEvent(QWheelEvent* event) override {event->ignore();}
+    QString textFromValue(double value) const override {
+        auto format=locale();
+        if(!isGroupSeparatorShown())format.setNumberOptions(format.numberOptions()|QLocale::OmitGroupSeparator);
+        auto text=format.toString(value,'f',decimals());
+        if(decimals()==0)return text;
+        const auto zero=format.zeroDigit();
+        while(text.endsWith(zero))text.chop(zero.size());
+        if(text.endsWith(format.decimalPoint()))text.chop(format.decimalPoint().size());
+        return text;
+    }
+};
 class FileReorder : public QObject {
 public:
     using Move = std::function<void(const QSet<QString>&,const QString&,bool)>;
@@ -265,7 +310,7 @@ FileListView::FileListView(QWidget* parent):QListView(parent),reorder_(new FileR
     // scrollbar appears or disappears near a column/row boundary.
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{
-        if(timingEditor_&&timingEditor_->isVisible())timingEditor_->clearFocus();
+        finishCardTiming();
         ThumbnailFrame frame(this);
         if(!resizeAnchor_.isValid())emit viewportChanged();
     });
@@ -274,17 +319,17 @@ void FileListView::setReorderEnabled(bool enabled) {reorder_->setEnabled(enabled
 void FileListView::setCardActionsEnabled(bool enabled) {
     auto* delegate=dynamic_cast<ThumbnailDelegate*>(itemDelegate());
     if(!delegate||delegate->cardActions==enabled)return;
-    if(!enabled&&timingEditor_&&timingEditor_->isVisible())timingEditor_->clearFocus();
+    if(!enabled)finishCardTiming();
     delegate->cardActions=enabled;
     viewport()->update();
 }
 void FileListView::setCardTiming(unsigned delayUs,unsigned minimumUs,bool milliseconds,bool enabled) {
     auto* delegate=static_cast<ThumbnailDelegate*>(itemDelegate());
-    if(timingEditor_&&timingEditor_->isVisible())timingEditor_->clearFocus();
+    finishCardTiming();
     delegate->defaultDelay=delayUs;
     delegate->minimumDelay=minimumUs;
     delegate->timingMilliseconds=milliseconds;
-    delegate->cardTiming=enabled;
+    delegate->cardTimingEditable=enabled;
     viewport()->update();
 }
 unsigned FileListView::cardDelay(const QString& entry) const {
@@ -301,49 +346,73 @@ void FileListView::clearCardDelays() {
     static_cast<ThumbnailDelegate*>(itemDelegate())->cardDelays.clear();
     viewport()->update();
 }
-void FileListView::editCardTiming(const QModelIndex& index) {
-    auto* delegate=static_cast<ThumbnailDelegate*>(itemDelegate());
-    if(!timingEditor_) {
-        timingEditor_=new QDoubleSpinBox(viewport());
-        timingEditor_->setObjectName("cardFrameTiming");
-        timingEditor_->setAccessibleName("Frame timing");
-        timingEditor_->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        timingEditor_->setKeyboardTracking(false);
-        auto* cancel=new QShortcut(QKeySequence(Qt::Key_Escape),timingEditor_);
+void FileListView::finishCardTiming() {
+    if(auto* focused=QApplication::focusWidget()) {
+        if(viewport()->isAncestorOf(focused))focused->clearFocus();
+    }
+}
+void FileListView::updateCardTimingFields() {
+    auto* delegate=dynamic_cast<ThumbnailDelegate*>(itemDelegate());
+    if(!delegate)return;
+    // Retain controls across partial repaints and discard fields outside the viewport.
+    const auto visible=[this,delegate](const QModelIndex& index) {
+        return grid_&&delegate->cardActions&&index.isValid()&&!index.data(Catalog::VideoRole).toBool()&&
+            cardTimingRect(visualRect(index)).intersects(viewport()->rect());
+    };
+    for(auto it=timingFields_.begin();it!=timingFields_.end();) {
+        if(visible(it.key())){++it;continue;}
+        it.value()->hide();
+        it.value()->deleteLater();
+        it=timingFields_.erase(it);
+    }
+    for(const auto& index:std::exchange(delegate->paintedTimingCards,{})) {
+        if(!visible(index)||timingFields_.contains(index))continue;
+        auto* field=new CardTimingField(viewport());
+        timingFields_.insert(index,field);
+        field->setObjectName("cardFrameTiming");
+        auto* cancel=new QShortcut(QKeySequence(Qt::Key_Escape),field);
         cancel->setContext(Qt::WidgetWithChildrenShortcut);
-        connect(cancel,&QShortcut::activated,this,[this]{
-            timingCard_=QModelIndex{};
-            timingEditor_->hide();
+        connect(cancel,&QShortcut::activated,this,[this,field] {
+            field->setValue(field->committedValue);
             setFocus();
         });
-        connect(timingEditor_,&QDoubleSpinBox::editingFinished,this,[this] {
-            const auto entry=timingCard_.data(Catalog::EntryRole).toString();
-            timingCard_=QModelIndex{};
-            if(!entry.isEmpty()&&timingEditor_->value()!=initialTimingValue_) {
-                const auto* settings=static_cast<ThumbnailDelegate*>(itemDelegate());
-                const double value=timingEditor_->value();
-                const unsigned delay=unsigned(std::clamp(qRound(settings->timingMilliseconds?value*1000.:1000000./value),
-                    int(settings->minimumDelay),600000000));
-                setCardDelay(entry,delay==settings->defaultDelay?0:delay);
-            }
-            timingEditor_->hide();
+        connect(field,&QDoubleSpinBox::editingFinished,this,[this,field,index] {
+            if(!index.isValid()||field->value()==field->committedValue)return;
+            const auto* settings=static_cast<ThumbnailDelegate*>(itemDelegate());
+            const double value=field->value();
+            const unsigned delay=unsigned(std::clamp(qRound(settings->timingMilliseconds?value*1000.:1000000./value),
+                int(settings->minimumDelay),600000000));
+            field->committedValue=value;
+            setCardDelay(index.data(Catalog::EntryRole).toString(),delay==settings->defaultDelay?0:delay);
         });
     }
-    timingCard_=index;
     const bool ms=delegate->timingMilliseconds;
-    const auto delay=std::max(delegate->minimumDelay,delegate->cardDelays.value(index.data(Catalog::EntryRole).toString(),delegate->defaultDelay));
-    timingEditor_->setDecimals(ms?3:4);
-    timingEditor_->setRange(ms?delegate->minimumDelay/1000.:1000000./600000000.,ms?600000.:1000000./delegate->minimumDelay);
-    timingEditor_->setSingleStep(ms?1.:.1);
-    timingEditor_->setSuffix(ms?" ms":" Hz");
-    timingEditor_->setValue(ms?delay/1000.:1000000./delay);
-    initialTimingValue_=timingEditor_->value();
-    auto rect=cardTimingRect(visualRect(index));
-    rect.setLeft(std::max(0,rect.right()-std::max(rect.width(),82)+1));
-    timingEditor_->setGeometry(rect);
-    timingEditor_->show();
-    timingEditor_->setFocus();
-    timingEditor_->selectAll();
+    for(auto it=timingFields_.cbegin();it!=timingFields_.cend();++it) {
+        auto* field=it.value();
+        const auto index=it.key();
+        field->setGeometry(cardTimingRect(visualRect(index)));
+        const auto alignment=QStyle::visualAlignment(layoutDirection(),Qt::AlignLeading);
+        if(field->alignment()!=alignment)field->setAlignment(alignment);
+        field->setEnabled(delegate->cardTimingEditable);
+        if(!field->hasFocus()&&!field->isAncestorOf(QApplication::focusWidget())) {
+            const auto entry=index.data(Catalog::EntryRole).toString();
+            const auto delay=delegate->cardTimingEditable?
+                std::max(delegate->minimumDelay,delegate->cardDelays.value(entry,delegate->defaultDelay)):delegate->defaultDelay;
+            if(field->decimals()!=(ms?3:4)||field->minimumDelay!=delegate->minimumDelay) {
+                field->setDecimals(ms?3:4);
+                field->setRange(ms?delegate->minimumDelay/1000.:1000000./600000000.,ms?600000.:1000000./delegate->minimumDelay);
+                field->setSingleStep(ms?1.:.1);
+                field->minimumDelay=delegate->minimumDelay;
+                field->setAccessibleName(ms?tr("Frame delay (ms)"):tr("Frame rate (Hz)"));
+                field->setToolTip(field->accessibleName());
+            }
+            const double value=ms?delay/1000.:1000000./delay;
+            const double scale=ms?1000.:10000.;
+            if(field->value()!=std::round(value*scale)/scale)field->setValue(value);
+            field->committedValue=field->value();
+        }
+        field->show();
+    }
 }
 bool FileListView::handleCardAction(QEvent* event) {
     if(event->type()==QEvent::Hide||event->type()==QEvent::UngrabMouse) {
@@ -362,28 +431,23 @@ bool FileListView::handleCardAction(QEvent* event) {
     int action=0;
     if(enabled&&index.isValid()) {
         const auto rect=visualRect(index);
-        if(cardActionRect(rect,1).contains(position))action=1;
-        else if(cardActionRect(rect,2).contains(position))action=2;
-        else if(delegate->cardTiming&&!index.data(Catalog::VideoRole).toBool()&&cardTimingRect(rect).contains(position))action=3;
+        if(cardCopyRect(rect).contains(position))action=1;
     }
     if(event->type()==QEvent::MouseButtonRelease) {
         if(!pressedAction_)return false;
         const bool clicked=action==pressedAction_&&index==pressedCard_;
         pressedAction_=0;pressedCard_=QModelIndex{};
-        if(clicked) {
-            if(action==1)emit duplicateCard(index);
-            else if(action==2)emit removeCard(index);
-            else editCardTiming(index);
-        }
+        if(clicked)emit duplicateCard(index);
         return true;
     }
-    if(timingEditor_&&timingEditor_->isVisible())timingEditor_->clearFocus();
+    finishCardTiming();
     if(action) {pressedAction_=action;pressedCard_=index;return true;}
     return false;
 }
 void FileListView::paintEvent(QPaintEvent* event) {
     ThumbnailFrame frame(this);
     QListView::paintEvent(event);
+    updateCardTimingFields();
     if(model()&&model()->rowCount()==0) {
         QPainter painter(viewport());painter.setPen(palette().color(QPalette::PlaceholderText));
         painter.drawText(viewport()->rect().adjusted(24,24,-24,-24),Qt::AlignCenter|Qt::TextWordWrap,
@@ -391,7 +455,7 @@ void FileListView::paintEvent(QPaintEvent* event) {
     }
 }
 void FileListView::setPresentation(bool grid,int size,double aspect) {
-    if(timingEditor_&&timingEditor_->isVisible())timingEditor_->clearFocus();
+    finishCardTiming();
     resizeAnchor_=QModelIndex{};
     grid_=grid;minimumCell_=size;aspect_=std::clamp(aspect,0.25,4.0);
     setUniformItemSizes(grid);
@@ -399,7 +463,7 @@ void FileListView::setPresentation(bool grid,int size,double aspect) {
     setVerticalScrollMode(ScrollPerPixel);setSpacing(grid?0:5);updateCellSize();
 }
 void FileListView::resizeEvent(QResizeEvent* event) {
-    if(timingEditor_&&timingEditor_->isVisible())timingEditor_->clearFocus();
+    finishCardTiming();
     if(!resizeAnchor_.isValid()&&verticalScrollBar()->value()>0) {
         const auto visible=firstVisibleRow(1);
         if(!visible.isEmpty()) {
@@ -578,7 +642,7 @@ void ThumbnailDelegate::paint(QPainter* painter,const QStyleOptionViewItem& opti
     painter->save();painter->setRenderHint(QPainter::Antialiasing);
     const bool selected=option.state&QStyle::State_Selected;
     const bool showActions=grid&&cardActions;
-    const bool showTiming=showActions&&cardTiming&&!index.data(Catalog::VideoRole).toBool();
+    const bool showTiming=showActions&&!index.data(Catalog::VideoRole).toBool();
     const QRect tile=option.rect.adjusted(grid?5:2,grid?5:2,grid?-5:-2,grid?-5:-2);
     painter->setPen(selected?QPen(QColor("#2e8069"),2):QPen(option.palette.mid().color(),1));
     painter->setBrush(selected?option.palette.highlight().color():option.palette.base().color());painter->drawRoundedRect(tile,7,7);
@@ -610,35 +674,29 @@ void ThumbnailDelegate::paint(QPainter* painter,const QStyleOptionViewItem& opti
         const QString state=index.siblingAtColumn(Catalog::Status).data().toString();
         painter->setPen((state=="Failed"||state.startsWith("Failed · "))?QColor("#ad3434"):state=="Done"?QColor("#26755e"):option.palette.color(QPalette::PlaceholderText));
         if(showActions) {
-            text.setRight((showTiming?cardTimingRect(option.rect):cardActionRect(option.rect,2)).left()-4);
+            text.setRight((showTiming?cardTimingRect(option.rect):cardCopyRect(option.rect)).left()-4);
             painter->drawText(text,Qt::AlignVCenter,painter->fontMetrics().elidedText(state,Qt::ElideRight,text.width()));
         } else painter->drawText(text,Qt::AlignVCenter,state);
     }
     if(option.state&QStyle::State_HasFocus){painter->setPen(QPen(QColor("#2e8069"),1,Qt::DotLine));painter->setBrush(Qt::NoBrush);painter->drawRoundedRect(tile.adjusted(4,4,-4,-4),5,5);}
     painter->restore();
-    if(showTiming) {
-        const auto rect=cardTimingRect(option.rect);
-        const unsigned delay=std::max(minimumDelay,cardDelays.value(index.data(Catalog::EntryRole).toString(),defaultDelay));
-        const auto label=QString::number(timingMilliseconds?delay/1000.:1000000./delay,'g',5)+(timingMilliseconds?" ms":" Hz");
-        QStyleOptionFrame input;
-        input.rect=rect;input.palette=option.palette;input.state=QStyle::State_Enabled;input.lineWidth=1;
-        painter->fillRect(rect,option.palette.base());
-        const auto* style=option.widget?option.widget->style():QApplication::style();
-        style->drawPrimitive(QStyle::PE_PanelLineEdit,&input,painter,option.widget);
-        painter->save();
-        painter->setPen(option.palette.text().color());
-        painter->drawText(rect.adjusted(3,0,-3,0),Qt::AlignCenter,
-            painter->fontMetrics().elidedText(label,Qt::ElideRight,rect.width()-6));
-        painter->restore();
-    }
-    if(showActions)for(int action:{1,2}) {
+    if(showTiming)paintedTimingCards.insert(index);
+    if(showActions) {
         QStyleOptionButton button;
-        button.rect=cardActionRect(option.rect,action);
+        button.rect=cardCopyRect(option.rect);
         button.palette=option.palette;
         button.state=QStyle::State_Enabled|QStyle::State_Raised;
-        button.text=action==1?QString("+"):QString("−");
         const auto* style=option.widget?option.widget->style():QApplication::style();
         style->drawControl(QStyle::CE_PushButton,&button,painter,option.widget);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(option.palette.buttonText().color(),1.2));
+        painter->setBrush(Qt::NoBrush);
+        painter->translate(QRectF(button.rect).center());
+        const QPointF back[]={{-6,2},{-6,-6},{2,-6},{2,-4}};
+        painter->drawPolyline(back,4);
+        painter->drawRoundedRect(QRectF(-3,-3,9,9),1,1);
+        painter->restore();
     }
 }
 }
