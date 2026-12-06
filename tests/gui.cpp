@@ -839,10 +839,12 @@ private slots:
         view.setItemDelegate(new ThumbnailDelegate(&view));
         auto* scroll=view.verticalScrollBar();
         for(bool grid:{true,false}) {
+            scroll->setValue(0);
             view.setPresentation(grid,200);
             view.resize(1000,600);view.show();
             const auto index=model.index(390,0);
-            QTRY_VERIFY(view.visualRect(index).isValid());
+            QTRY_COMPARE(view.size(),QSize(1000,600));
+            QTRY_VERIFY(view.visualRect(model.index(model.rowCount()-1,0)).isValid());
             view.scrollTo(index,QAbstractItemView::PositionAtTop);
             scroll->setValue(scroll->value()+17);
             for(const QSize size:{QSize(680,620),QSize(865,520),QSize(865,650)}) {

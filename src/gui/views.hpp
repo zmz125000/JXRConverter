@@ -23,6 +23,7 @@ public:
     void setCardDelay(const QString& entry,unsigned delayUs);
     void clearCardDelays();
     void selectAll() override;
+    void scrollTo(const QModelIndex& index, ScrollHint hint = EnsureVisible) override;
     QModelIndexList firstVisibleRow(int count = 2) const;
 signals:
     void pathsDropped(const QStringList& paths);

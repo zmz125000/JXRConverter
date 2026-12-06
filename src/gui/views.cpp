@@ -482,6 +482,10 @@ void FileListView::setPresentation(bool grid,int size,double aspect) {
     setViewMode(grid?IconMode:ListMode);setMovement(Static);setWrapping(grid);setFlow(grid?LeftToRight:TopToBottom);
     setVerticalScrollMode(ScrollPerPixel);setSpacing(grid?0:5);updateCellSize();
 }
+void FileListView::scrollTo(const QModelIndex& index,ScrollHint hint) {
+    resizeAnchor_=QModelIndex{};
+    QListView::scrollTo(index,hint);
+}
 void FileListView::resizeEvent(QResizeEvent* event) {
     finishCardTiming();
     if(!resizeAnchor_.isValid()&&verticalScrollBar()->value()>0) {
