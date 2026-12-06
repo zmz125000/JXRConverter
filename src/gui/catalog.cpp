@@ -1,4 +1,5 @@
 #include "catalog.hpp"
+#include "queue.hpp"
 #include "video_frame.hpp"
 #include "jxrc/converter.hpp"
 #include <exiv2/exiv2.hpp>
@@ -40,6 +41,39 @@ double exifNumber(const Exiv2::ExifData& data, const char* name) {
 }
 QString dimensions(const Record& r) {
     return r.width > 0 ? QString("%1 × %2").arg(r.width).arg(r.height) : QString{};
+}
+bool animationFilename(const QString& path) {
+    static const QSet<QString> extensions={"gif","apng","awebp","heics","heifs"};
+    return extensions.contains(QFileInfo(path).suffix().toLower());
+}
+QList<QStringView> splitFilenameFilter(QStringView expression,QStringView separator) {
+    // An unmatched parenthesis can be part of a filename typed only in part.
+    QList<qsizetype> openings, closing(expression.size(),-1);
+    for(qsizetype i=0;i<expression.size();++i) {
+        if(expression[i]==u'(')openings.append(i);
+        else if(expression[i]==u')'&&!openings.isEmpty())closing[openings.takeLast()]=i;
+    }
+    QList<QStringView> parts;
+    qsizetype start=0;
+    for(qsizetype i=0;i<expression.size();++i) {
+        if(closing[i]>=0){i=closing[i];continue;}
+        if(expression.sliced(i).startsWith(separator)) {
+            parts.append(expression.sliced(start,i-start));
+            i+=separator.size()-1;
+            start=i+1;
+        }
+    }
+    parts.append(expression.sliced(start));
+    return parts;
+}
+bool enclosedFilenameGroup(QStringView expression) {
+    if(!expression.startsWith(u'(')||!expression.endsWith(u')'))return false;
+    int depth=0;
+    for(qsizetype i=0;i<expression.size();++i) {
+        if(expression[i]==u'(')++depth;
+        else if(expression[i]==u')'&&--depth==0)return i==expression.size()-1;
+    }
+    return false;
 }
 void keepBasicFileMetadata(Record& updated,const Record& original) {
     updated.video=original.video;
@@ -377,7 +411,10 @@ void Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
         known_.insert(id);
         if(r.format=="JPG"||r.format=="JPE")r.format="JPEG";
         r.raw=!r.video&&!QSet<QString>{"EXR","HDR","RADIANCE","RGBE","XYZE","PIC","PFM","HEIC","HEIF","HEICS","HEIFS","HIF","PNG","WEBP","TIF","TIFF","BMP","GIF","JPEG","AVIF","JXL","JXR","WDP","HDP"}.contains(r.format);
-        if(!r.video)metadataQueue_.append(r.path);
+        if(!r.video) {
+            metadataQueue_.append(r.path);
+            if(mayBeAnimatedImage(r.path)&&!animationFilename(r.path))pendingAnimationMetadata_.insert(r.path);
+        }
         additions.append(std::move(r));
     }
     if(!additions.isEmpty()){
@@ -388,17 +425,19 @@ void Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
     }
     // In browsing mode let the first paint schedule a combined thumbnail and
     // metadata read, rather than inspecting files before their thumbnails.
-    if(backgroundMetadata_)pumpMetadata();
+    if(backgroundMetadata_||animationFilterMetadata_)pumpMetadata();
 }
 bool Catalog::metadataWanted(const QString& path) const {
     if(backgroundMetadata_||visibleThumbnails_.contains(path))return true;
+    if(animationFilterMetadata_&&pendingAnimationMetadata_.contains(path))return true;
     // The first two entries are used by automatic grid aspect detection.
     if(aspectSampling_)for(int row=0;row<std::min(2,int(records_.size()));++row)if(records_[row].path==path)return true;
     return false;
 }
-void Catalog::setAspectSampling(bool enabled) {aspectSampling_=enabled;setBackgroundMetadata(backgroundMetadata_);}
-void Catalog::setBackgroundMetadata(bool enabled) {
+void Catalog::setAspectSampling(bool enabled) {aspectSampling_=enabled;setBackgroundMetadata(backgroundMetadata_,animationFilterMetadata_);}
+void Catalog::setBackgroundMetadata(bool enabled,bool animationFilter) {
     backgroundMetadata_=enabled;
+    animationFilterMetadata_=animationFilter;
     if(metadataTask_&&!metadataWanted(metadataPath_))cancelMetadata();
     pumpMetadata();
 }
@@ -424,6 +463,9 @@ void Catalog::pumpMetadata() {
         const auto candidate=metadataQueue_.takeFirst();const int row=find(candidate);
         if(standalone(row)){path=candidate;break;}
     }
+    if(path.isEmpty()&&animationFilterMetadata_)for(const auto& candidate:pendingAnimationMetadata_) {
+        if(standalone(find(candidate))){path=candidate;break;}
+    }
     if(path.isEmpty())return;
     const auto epoch=epoch_;auto token=std::make_shared<std::atomic_bool>(true);
     metadataToken_=token;metadataPath_=path;
@@ -435,7 +477,7 @@ void Catalog::pumpMetadata() {
             const int row=find(path);
             if(epoch->load()&&token->load()&&row>=0) {
                 auto& old=records_[row];keepBasicFileMetadata(result,old);result.status=old.status;result.error=old.error;result.thumbnailPending=old.thumbnailPending;result.thumbnailFailed=old.thumbnailFailed;
-                old=std::move(result);emit dataChanged(index(row,0),index(row,ColumnCount-1));notifyDuplicates(row,row);
+                old=std::move(result);pendingAnimationMetadata_.remove(path);emit dataChanged(index(row,0),index(row,ColumnCount-1));notifyDuplicates(row,row);
             }
             pumpMetadata();
         },Qt::QueuedConnection);
@@ -456,7 +498,7 @@ void Catalog::clearLibrary() {
 }
 void Catalog::clear() {
     epoch_->store(false);epoch_=std::make_shared<std::atomic_bool>(true);
-    cancelScans();metadataQueue_.clear();visibleThumbnails_.clear();cancelMetadata();
+    cancelScans();metadataQueue_.clear();pendingAnimationMetadata_.clear();visibleThumbnails_.clear();cancelMetadata();
     for(const auto& path:thumbnailJobs_.keys())cancelThumbnail(path);
     beginResetModel();records_.clear();duplicates_.clear();rowsByPath_.clear();rowIndexValid_=false;known_.clear();videoPaths_.clear();artifacts_.clear();artifactOnly_.clear();cache_.clear();endResetModel();
     emit scanStateChanged(false);
@@ -543,7 +585,7 @@ void Catalog::pumpThumbnails() {
                     auto& r=records_[row];r.thumbnailPending=false;
                     if(token->load()) {
                         const bool updated=metadata.inspected&&!r.inspected;
-                        if(updated){keepBasicFileMetadata(metadata,r);metadata.status=r.status;metadata.error=r.error;r=std::move(metadata);}
+                        if(updated){keepBasicFileMetadata(metadata,r);metadata.status=r.status;metadata.error=r.error;r=std::move(metadata);pendingAnimationMetadata_.remove(path);}
                         r.thumbnailFailed=image.isNull();
                         if(!image.isNull()) {
                             auto ready=image;
@@ -590,6 +632,7 @@ void Catalog::removePaths(const QStringList& paths) {
     if(removal.contains(metadataPath_))cancelMetadata();
     for(int i=records_.size()-1;i>=0;--i)if(removal.contains(records_[i].path)) {
         const auto path=records_[i].path;
+        pendingAnimationMetadata_.remove(path);
         visibleThumbnails_.removeAll(path);cancelThumbnail(path);
         beginRemoveRows({},i,i);videoPaths_.remove(path);artifacts_.remove(path);artifactOnly_.remove(path);records_.removeAt(i);rowIndexValid_=false;known_.remove(key(path));cache_.remove(path);endRemoveRows();
     }
@@ -633,22 +676,45 @@ int CatalogFilter::imageCount() const {
         imageCount_+=!catalog->record(mapToSource(index(row,0)).row()).video;
     return imageCount_;
 }
+CatalogFilter::FilenamePredicate CatalogFilter::parseFilenameFilter(QStringView expression,int depth) {
+    expression=expression.trimmed();
+    if(depth<64) {
+        for(const QStringView separator:{QStringView(u"||"),QStringView(u"&&")}) {
+            const auto parts=splitFilenameFilter(expression,separator);
+            if(parts.size()<2)continue;
+            QList<FilenamePredicate> terms;
+            for(const auto part:parts)if(auto term=parseFilenameFilter(part,depth+1))terms.append(std::move(term));
+            if(terms.size()<2)return terms.isEmpty()?FilenamePredicate{}:std::move(terms.front());
+            return [terms=std::move(terms),any=separator==u"||"](QStringView name,MediaType type) {
+                const auto matches=[&](const auto& term){return term(name,type);};
+                return any?std::any_of(terms.cbegin(),terms.cend(),matches):std::all_of(terms.cbegin(),terms.cend(),matches);
+            };
+        }
+    }
+    const bool exclude=expression.startsWith(u'!');
+    if(exclude)expression=expression.sliced(1).trimmed();
+    if(expression.isEmpty())return {};
+    if(depth<64&&enclosedFilenameGroup(expression)) {
+        const auto inner=expression.sliced(1,expression.size()-2).trimmed();
+        // Plain parenthesized text such as "(1)" remains a filename substring.
+        if(inner.contains(u"||")||inner.contains(u"&&")||inner.startsWith(u'$')) {
+            if(auto group=parseFilenameFilter(inner,depth+1))
+                return [group=std::move(group),exclude](QStringView name,MediaType type){return group(name,type)!=exclude;};
+        }
+    }
+    const auto token=expression.toString().toLower();
+    const auto type=token=="$img"?MediaType::image:token=="$vid"?MediaType::video:token=="$gif"?MediaType::animation:MediaType::none;
+    filenameUsesAnimation_|=type==MediaType::image||type==MediaType::animation;
+    return [text=expression.toString(),type,exclude](QStringView name,MediaType actual) {
+        if(type==MediaType::none)return name.contains(text,Qt::CaseInsensitive)!=exclude;
+        if(actual==MediaType::unknown&&type!=MediaType::video)return false;
+        return (type==actual)!=exclude;
+    };
+}
 void CatalogFilter::setFilter(const Filter& filter) {
     if(filter.filenameOnly!=filter_.filenameOnly||filter.text!=filter_.text) {
-        filenameGroups_.clear();
-        if(filter.filenameOnly) {
-            // Each OR alternative is a group of AND terms. Ignore empty terms while typing.
-            for(const auto alternative:QStringView(filter.text).split(u"||")) {
-                QList<FilenameTerm> terms;
-                for(auto term:alternative.split(u"&&")) {
-                    term=term.trimmed();
-                    const bool exclude=term.startsWith(u'!');
-                    if(exclude)term=term.sliced(1).trimmed();
-                    if(!term.isEmpty())terms.append(FilenameTerm{term.toString(),exclude});
-                }
-                if(!terms.isEmpty())filenameGroups_.append(std::move(terms));
-            }
-        }
+        filenameUsesAnimation_=false;
+        filenameFilter_=filter.filenameOnly?parseFilenameFilter(filter.text):FilenamePredicate{};
     }
     if(filter_.manualOrder!=filter.manualOrder&&hasManualOrder()) {
         filter_=filter;
@@ -663,6 +729,12 @@ void CatalogFilter::setFilter(const Filter& filter) {
     filter_=filter;
     invalidateFilter();
 #endif
+}
+CatalogFilter::MediaType CatalogFilter::mediaType(const Record& record) {
+    if(record.video)return MediaType::video;
+    if(record.animated||animationFilename(record.path))return MediaType::animation;
+    if(!record.inspected&&mayBeAnimatedImage(record.path))return MediaType::unknown;
+    return MediaType::image;
 }
 QModelIndexList CatalogFilter::sortedEntries(const QSet<QString>& paths) const {
     const auto* catalog=static_cast<const Catalog*>(sourceModel());
@@ -697,14 +769,10 @@ bool CatalogFilter::filterAcceptsRow(int row,const QModelIndex&) const {
     if(f.libraryOnly&&!catalog->isLibraryFile(r.path))return false;
     if(f.restrictPaths&&!f.paths.contains(f.manualOrder?catalog->entryKey(row):r.path))return false;
     if(f.status==4&&r.status!="Failed")return false;
-    if(!filenameGroups_.isEmpty()) {
+    if(filenameFilter_) {
+        const auto type=needsAnimationMetadata()?mediaType(r):r.video?MediaType::video:MediaType::none;
         const auto filename=QFileInfo(r.path).fileName();
-        const bool matches=std::any_of(filenameGroups_.cbegin(),filenameGroups_.cend(),[&filename](const auto& terms) {
-            return std::all_of(terms.cbegin(),terms.cend(),[&filename](const auto& term) {
-                return filename.contains(term.text,Qt::CaseInsensitive)!=term.exclude;
-            });
-        });
-        if(!matches)return false;
+        if(!filenameFilter_(filename,type))return false;
     }
     const bool needHaystack=!f.search.trimmed().isEmpty()||(!f.filenameOnly&&!f.text.trimmed().isEmpty());
     const QString haystack=needHaystack?r.path+" "+r.format+" "+dimensions(r)+" "+r.camera+" "+r.lens+" "+r.transfer+" "+r.primaries+" "+r.status+" "+QString::number(r.bits)+" bit "+r.exif.keys().join(' ')+" "+r.exif.values().join(' '):QString{};

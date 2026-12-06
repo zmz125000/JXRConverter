@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QVariantMap>
 #include <atomic>
+#include <optional>
 class QButtonGroup;
 class QAction;
 class QActionGroup;
@@ -138,6 +139,7 @@ private:
     void updateMode();
     void updateOutputSettings();
     void updateFilter();
+    void switchInstantFilter(bool video);
     void updateBackgroundMetadata();
     void updatePresentation();
     void updateAutoThumbnailAspect();
@@ -252,6 +254,9 @@ private:
     struct FilterState {QVariantMap controls;QString search;};
     FilterState defaultFilters_;
     QHash<QString,FilterState> filterStates_;
+    struct VideoInstantFilter {QString original, edited;};
+    QHash<QString,VideoInstantFilter> videoInstantFilters_;
+    std::optional<QString> instantBeforeVideo_;
     QString filterTabKey_;
     QString browserTabKey_;
     QHash<QString,ViewportState> scrollPositions_;

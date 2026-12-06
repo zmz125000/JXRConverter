@@ -44,7 +44,8 @@ const QSize previewSize(640, 368);
 const QSize playbackPreviewSize(480, 276);
 const QString timestampFilter="settb=AVTB,showinfo=checksum=0";
 const QStringList videoExtensions={"mp4","mkv","mov","m4v","webm","ts","m2ts","mts","avi","hevc","h265",
-    "h264","av1","mpg","mpeg","vob","wmv","asf","flv","3gp","3g2","ogv","mxf","m2v","mpv","dv"};
+    "h264","av1","mpg","mpeg","vob","wmv","asf","flv","3gp","3g2","ogv","mxf","m2v","mpv","dv",
+    "m2t","ivf","obu","y4m","f4v","ismv","mj2","264","265"};
 
 QString timecode(qint64 milliseconds) {
     return QString("%1:%2:%3.%4")

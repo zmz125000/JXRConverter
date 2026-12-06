@@ -772,6 +772,44 @@ private slots:
         filters->setChecked(false);QCOMPARE(window.filterModel()->rowCount(),1);
         instant->clear();QCOMPARE(window.filterModel()->rowCount(),1);
     }
+    void instantMediaTypeFilter() {
+        appSettings().clear();MainWindow window;
+        window.findChild<QCheckBox*>("autoThumbnailAspect")->setChecked(false);
+        const auto dir=root("instant-media-type");
+        const auto still=makeImage(dir,"scene-still (1).png",16,16,75);
+        const auto second=makeImage(dir,"second.png",16,16,110);
+        const auto animated=dir+"/scene-animated.png";
+        AnimationOutput animation;
+        animation.format=jxrc::AnimationFormat::png;animation.inputs={still,second};
+        QVERIFY(!convertAnimation(std::filesystem::u8path(animated.toUtf8().constData()),{},animation,[]{return false;},[](int){}));
+        QFile video(dir+"/scene-video.mkv");QVERIFY(video.open(QIODevice::WriteOnly));video.close();
+        window.addPaths({still,animated,video.fileName()});QTRY_COMPARE(window.catalog()->libraryCount(),3);
+
+        auto* instant=window.findChild<QLineEdit*>("instantFilter");
+        auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
+        auto* model=window.filterModel();
+        QVERIFY(instant&&tabs);
+        const auto shown=[&]{return model->index(0,0).data().toString();};
+        instant->setText("$vid");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-video.mkv"));
+        instant->setText("$gif");QTRY_COMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-animated.png"));
+        instant->setText("$img");QTRY_COMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-still (1).png"));
+        instant->setText("(1)");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-still (1).png"));
+        instant->setText("still ( && $img");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-still (1).png"));
+        instant->setText("!$img && !$VID");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-animated.png"));
+        instant->setText("!$gif || animated");QCOMPARE(model->rowCount(),3);
+
+        instant->setText("still || video");
+        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("(still || video) && ($vid || $gif)"));
+        QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-video.mkv"));
+        instant->clear();QCOMPARE(model->rowCount(),3);
+        instant->setText("scene && $gif");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-animated.png"));
+        tabs->setCurrentIndex(2);QCOMPARE(instant->text(),QString("still || video"));QCOMPARE(model->rowCount(),2);
+        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("scene && $gif"));QCOMPARE(model->rowCount(),1);
+        tabs->setCurrentIndex(0);QCOMPARE(instant->text(),QString("still || video"));QCOMPARE(model->rowCount(),2);
+        instant->clear();
+        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("$vid || $gif"));QCOMPARE(model->rowCount(),2);
+        tabs->setCurrentIndex(0);QVERIFY(instant->text().isEmpty());QCOMPARE(model->rowCount(),3);
+    }
     void fileListResizeKeepsVisibleImage() {
         QStandardItemModel model(600,1);
         FileListView view;
@@ -1567,13 +1605,13 @@ private slots:
         window.findChild<QLineEdit*>("instantFilter")->clear();
 
         auto* settings=window.findChild<QTabWidget*>("settingsTabs");
-        settings->setCurrentIndex(1);
         for(int row=0;row<model->rowCount();++row) {
             const auto index=model->index(row,0);
             if(index.data(Catalog::VideoRole).toBool())continue;
             view->selectionModel()->select(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
             break;
         }
+        settings->setCurrentIndex(1);
         QVERIFY(!convertSelected->isEnabled());
         QVERIFY(!convertAll->isEnabled());
         window.findChild<QPushButton*>("deselectImages")->click();

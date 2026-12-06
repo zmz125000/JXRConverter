@@ -62,7 +62,7 @@ public:
     void removePaths(const QStringList& paths);
     void clearLibrary();
     void clear();
-    void setBackgroundMetadata(bool enabled);
+    void setBackgroundMetadata(bool enabled, bool animationFilter = false);
     void setAspectSampling(bool enabled);
     void setStatus(const QString& path, const QString& status, const QString& error = {});
     void beginStatusUpdates();
@@ -96,7 +96,7 @@ private:
     mutable QHash<QString,int> rowsByPath_;
     mutable bool rowIndexValid_ = false;
     int statusUpdateDepth_ = 0, firstStatusRow_ = -1, lastStatusRow_ = -1;
-    QSet<QString> known_, videoPaths_, artifacts_, artifactOnly_;
+    QSet<QString> known_, videoPaths_, artifacts_, artifactOnly_, pendingAnimationMetadata_;
     QThreadPool scans_, workers_;
     QSemaphore sourceReadSlots_{2}; // At most two source handles, shared by thumbnails and metadata.
     static constexpr int ThumbnailBudget = 6;
@@ -106,7 +106,7 @@ private:
     QStringList metadataQueue_;
     QString metadataPath_;
     QRunnable* metadataTask_ = nullptr;
-    bool backgroundMetadata_ = true, aspectSampling_ = true;
+    bool backgroundMetadata_ = true, aspectSampling_ = true, animationFilterMetadata_ = false;
     QCache<QString, QImage> cache_{128*1024}; // 128 MiB of 8-bit RGBA thumbnails; costs in KiB.
     QStringList visibleThumbnails_;
     QMap<QString, std::shared_ptr<std::atomic_bool>> thumbnailJobs_;
@@ -139,16 +139,18 @@ public:
     void setManualOrder(const QStringList& paths);
     bool hasManualOrder() const { return !manualPositions_.isEmpty(); }
     int imageCount() const;
+    bool needsAnimationMetadata() const { return filenameUsesAnimation_; }
 protected:
     bool filterAcceptsRow(int row, const QModelIndex& parent) const override;
     bool lessThan(const QModelIndex& left, const QModelIndex& right) const override;
 private:
     Filter filter_;
-    struct FilenameTerm {
-        QString text;
-        bool exclude;
-    };
-    QList<QList<FilenameTerm>> filenameGroups_;
+    enum class MediaType { none, image, video, animation, unknown };
+    static MediaType mediaType(const Record& record);
+    using FilenamePredicate = std::function<bool(QStringView,MediaType)>;
+    FilenamePredicate parseFilenameFilter(QStringView expression,int depth=0);
+    FilenamePredicate filenameFilter_;
+    bool filenameUsesAnimation_ = false;
     QHash<QString,int> manualPositions_;
     mutable int imageCount_ = -1;
 };

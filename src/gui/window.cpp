@@ -298,7 +298,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(search_,&QLineEdit::returnPressed,this,&MainWindow::applySearch);connect(searchButton,&QPushButton::clicked,this,&MainWindow::applySearch);
     connect(search_,&QLineEdit::textChanged,this,[this](const QString& text){if(text.isEmpty())applySearch();});
     auto* filters=new QHBoxLayout;instant_=new QLineEdit;instant_->setObjectName("instantFilter");instant_->setPlaceholderText("Instant filename filter…");instant_->setClearButtonEnabled(true);filters->addWidget(instant_,1);
-    instant_->setToolTip("Match filename substrings with && (AND) and || (OR). && takes precedence over ||. Prefix a term with ! to exclude it.");
+    instant_->setToolTip("Match filename substrings or use $img for still images, $vid for videos and $gif for animated image formats. Use parentheses to group && and || expressions. Prefix a term with ! to exclude it.");
     metadataFilters_=check("Filters","metadataFilters");filters->addWidget(metadataFilters_);
     today_=check("Today","todayFilter");today_->setToolTip("Image date is today: EXIF date, falling back to file modification date, then creation date.");filters->addWidget(today_);
     format_=new QLineEdit;format_->setObjectName("formatFilter");format_->setPlaceholderText("e.g. jpg, avif, raw");format_->setClearButtonEnabled(true);
@@ -450,7 +450,11 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
         updateReorderMode();
     };
     connect(sidebar->tabBar(),&QTabBar::tabBarClicked,this,setInteractionForPage);
-    connect(sidebar,&QTabWidget::currentChanged,this,[this,setInteractionForPage](int index){setInteractionForPage(index);updateOutputQueueProfile();updateCounts();if(animationConversionActive())updateAnimationSummary();});
+    connect(sidebar,&QTabWidget::currentChanged,this,[this,setInteractionForPage](int index){
+        setInteractionForPage(index);updateOutputQueueProfile();
+        if(instantBeforeVideo_.has_value()!=videoConversionActive())updateFilter();else updateCounts();
+        if(animationConversionActive())updateAnimationSummary();
+    });
     connect(outputToggle,&QPushButton::toggled,this,[outputScroll,outputToggle](bool on){outputScroll->setVisible(on);outputToggle->setText(on?"▾ Output queue":"▸ Output queue");});
     splitter->addWidget(browser);splitter->addWidget(sidePanel);splitter->setChildrenCollapsible(false);splitter->setStretchFactor(0,1);splitter->setSizes({1100,350});
     auto* spacer=new QWidget;spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);toolbar->addWidget(spacer);
@@ -729,6 +733,7 @@ void MainWindow::restoreSettings() {
 void MainWindow::saveSettings() const {
     auto settings=appSettings();
     for(auto* widget:persistentControls())if(widget)settings.setValue("controls/"+widget->objectName(),(widget==stillTone_.mapper||widget==videoTone_.mapper)?static_cast<QComboBox*>(widget)->currentData():widget==sort_?sort_->currentData():widget->property(settingProperty(widget)));
+    if(instantBeforeVideo_)settings.setValue("controls/"+instant_->objectName(),*instantBeforeVideo_);
     QStringList saved;for(const auto target:selectedTargets())saved.append(QString::number(int(target)));
     saveVideoEncoderSettings();
     settings.setValue("conversion/output",outputProfiles_[0].directory);
@@ -1685,6 +1690,7 @@ void MainWindow::switchBrowserState() {
     const QString filterKey=(tab==0||tab==3||tab==4)?QStringLiteral("all"):
         browserPageKey();
     if(filterKey!=filterTabKey_) {
+        switchInstantFilter(false);
         if(!filterTabKey_.isEmpty()) {
             FilterState previous;
             for(auto* widget:filterControls())previous.controls.insert(widget->objectName(),widget->property(settingProperty(widget)));
@@ -1989,6 +1995,29 @@ void MainWindow::updateVideoTab() {
     tab->setVisible(hasVideos);
 }
 
+void MainWindow::switchInstantFilter(bool video) {
+    if(video==instantBeforeVideo_.has_value())return;
+    const QSignalBlocker blocker(instant_);
+    if(!video) {
+        videoInstantFilters_.insert(filterTabKey_,{*instantBeforeVideo_,instant_->text()});
+        instant_->setText(*instantBeforeVideo_);
+        instantBeforeVideo_.reset();
+        return;
+    }
+    instantBeforeVideo_=instant_->text();
+    const auto saved=videoInstantFilters_.constFind(filterTabKey_);
+    if(saved!=videoInstantFilters_.cend()&&saved->original==*instantBeforeVideo_) {
+        instant_->setText(saved->edited);
+        return;
+    }
+    auto query=instantBeforeVideo_->trimmed();
+    if(query.isEmpty())instant_->setText("$vid || $gif");
+    else {
+        if(query.contains("||"))query="("+query+")";
+        instant_->setText(query+" && ($vid || $gif)");
+    }
+}
+
 void MainWindow::updateFilter() {
     const int tab=statusFilter_->checkedId();
     if(tab!=1)selectionCollectionTab_=tab;
@@ -2001,6 +2030,7 @@ void MainWindow::updateFilter() {
         button->style()->unpolish(button);button->style()->polish(button);button->update();
     }
     switchBrowserState();
+    switchInstantFilter(videoConversionActive());
     const bool showFilters=metadataFilters_->isChecked();
     searchRow_->setVisible(showFilters);
     metadataFilterPanel_->setVisible(showFilters);
@@ -2039,7 +2069,7 @@ void MainWindow::updateBackgroundMetadata() {
     const bool basicSort=sort==Catalog::Name||sort==Catalog::Format||sort==Catalog::Size||sort==Catalog::Created||sort==Catalog::Modified||sort==Catalog::Status||sort==Catalog::Path||sort==Catalog::Error;
     const bool metadataSort=!basicSort;
     const bool metadataFilter=metadataFilters_->isChecked()&&(!format_->text().trimmed().isEmpty()||range_->currentIndex()!=0||minImageEdge_->value()>0||megapixels_->value()>0||dateEnabled_->isChecked());
-    catalog_->setBackgroundMetadata(metadataSort||metadataFilter||today_->isChecked()||!appliedSearch_.trimmed().isEmpty());
+    catalog_->setBackgroundMetadata(metadataSort||metadataFilter||today_->isChecked()||!appliedSearch_.trimmed().isEmpty(),proxy_->needsAnimationMetadata());
 }
 void MainWindow::updatePresentation() {
     saveBrowserScroll();
