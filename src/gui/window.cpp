@@ -290,7 +290,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     wheelChanges_->setToolTip("Allow the mouse wheel to change dropdowns, numeric inputs and sliders. Off lets you scroll past controls without changing settings. The Jobs button always allows wheel navigation.");toolbar->addWidget(wheelChanges_);
     checkUpdates_=check("Check for updates","checkForUpdates",true);checkUpdates_->setToolTip("Check at startup and on every hour. Updates are installed only when you click Update.");toolbar->addWidget(checkUpdates_);
     auto* splitter=new QSplitter;setCentralWidget(splitter);
-    auto* browser=new QWidget;auto* layout=new QVBoxLayout(browser);layout->setContentsMargins(16,16,16,10);layout->setSpacing(10);
+    auto* browser=new QWidget;auto* layout=new QVBoxLayout(browser);layout->setContentsMargins(16,0,16,10);layout->setSpacing(10);
     searchRow_=new QWidget;searchRow_->setObjectName("searchRow");
     auto* searchLayout=new QHBoxLayout(searchRow_);searchLayout->setContentsMargins(0,0,0,0);
     search_=new QLineEdit;search_->setObjectName("search");search_->setPlaceholderText("Search files and metadata · press Enter");search_->setClearButtonEnabled(true);
@@ -298,7 +298,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(search_,&QLineEdit::returnPressed,this,&MainWindow::applySearch);connect(searchButton,&QPushButton::clicked,this,&MainWindow::applySearch);
     connect(search_,&QLineEdit::textChanged,this,[this](const QString& text){if(text.isEmpty())applySearch();});
     auto* filters=new QHBoxLayout;instant_=new QLineEdit;instant_->setObjectName("instantFilter");instant_->setPlaceholderText("Instant filename filter…");instant_->setClearButtonEnabled(true);filters->addWidget(instant_,1);
-    instant_->setToolTip("Prefix a filename substring with ! to exclude matching files.");
+    instant_->setToolTip("Match filename substrings with && (AND) and || (OR). && takes precedence over ||. Prefix a term with ! to exclude it.");
     metadataFilters_=check("Filters","metadataFilters");filters->addWidget(metadataFilters_);
     today_=check("Today","todayFilter");today_->setToolTip("Image date is today: EXIF date, falling back to file modification date, then creation date.");filters->addWidget(today_);
     format_=new QLineEdit;format_->setObjectName("formatFilter");format_->setPlaceholderText("e.g. jpg, avif, raw");format_->setClearButtonEnabled(true);
@@ -329,7 +329,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     auto* direction=new QPushButton("Ascending");direction->setObjectName("sortDirection");viewBar->addWidget(new QLabel("Sort"));viewBar->addWidget(sort_);viewBar->addWidget(direction);viewBar->addStretch();
     smoothScrolling_=new QCheckBox("Smooth scrolling");smoothScrolling_->setObjectName("smoothScrolling");
     smoothScrolling_->setToolTip("Animate scrolling in the image grid, list and details views.");viewBar->addWidget(smoothScrolling_);
-    autoAspect_=check("Auto","autoThumbnailAspect",true);autoAspect_->setToolTip("Sample two images on import and in the viewport’s first row when scrolling. Ratio ranges choose the shape; disagreement keeps the current shape.");viewBar->addWidget(autoAspect_);
+    autoAspect_=check("Auto","autoThumbnailAspect",true);autoAspect_->setToolTip("Sample two files after import finishes and in the first visible row while scrolling. If they disagree, keep the current shape.");viewBar->addWidget(autoAspect_);
     portraitAspect_=check("Portrait","portraitThumbnailAspect");portraitAspect_->setToolTip("Allow Auto to choose portrait cells. Off limits automatic cell shapes to landscape or 1:1; manual ratio choices remain available.");viewBar->addWidget(portraitAspect_);
     thumbnailAspect_=new PopupButton;thumbnailAspect_->setObjectName("thumbnailAspect");thumbnailAspect_->setText("1:1");
     auto* aspectMenu=new QMenu(thumbnailAspect_);thumbnailAspect_->setMenu(aspectMenu);auto* aspectActions=new QActionGroup(this);aspectActions->setExclusive(true);
@@ -576,7 +576,11 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(smoothScrolling_,&QCheckBox::toggled,this,[this](bool enabled){list_->setSmoothScrolling(enabled);table_->setSmoothScrolling(enabled);});
     connect(autoAspect_,&QCheckBox::toggled,this,[this](bool on){catalog_->setAspectSampling(on);if(on){if(!portraitAspect_->isChecked()&&aspectIndex_>=3)setThumbnailAspect(2);requestAspectSample(list_->verticalScrollBar()->value()>0);}else{aspectSamplePending_=false;aspectTimer_->stop();}});
     connect(portraitAspect_,&QCheckBox::toggled,this,[this](bool on){if(!autoAspect_->isChecked())return;if(!on&&aspectIndex_>=3)setThumbnailAspect(2);requestAspectSample(list_->verticalScrollBar()->value()>0);});
-    connect(list_,&FileListView::viewportChanged,this,[this]{if(!changingAspect_&&viewMode_->checkedId()==0&&!(aspectSamplePending_&&!aspectViewportSample_))requestAspectSample(true);});
+    connect(list_,&FileListView::viewportChanged,this,[this]{
+        if(changingAspect_||restoringBrowserScroll_||viewMode_->checkedId()!=0)return;
+        if(aspectSamplePending_&&!aspectViewportSample_)return;
+        requestAspectSample(true);
+    });
     connect(thumbnailFit_,&QPushButton::toggled,this,[this](bool fill){thumbnailFit_->setText(fill?"Fill":"Fit");delegate_->fill=fill;table_->setFillThumbnails(fill);list_->viewport()->update();});
     connect(viewMode_,&QButtonGroup::idClicked,this,&MainWindow::updatePresentation);connect(size_,&QSlider::valueChanged,this,&MainWindow::updatePresentation);
     connect(list_,&FileListView::bulkSelectionChanged,this,[this](bool selecting){bulkSelecting_=selecting;});
@@ -595,7 +599,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     };
     for(auto* view:QList<QAbstractItemView*>{list_,table_})connect(view,&QAbstractItemView::clicked,this,[this](const QModelIndex& index){rememberedImages_.insert(index.data(Catalog::PathRole).toString());showMetadata();});
     connect(proxy_,&QAbstractItemModel::rowsInserted,this,[this]{syncSelection();updateCounts();});connect(proxy_,&QAbstractItemModel::rowsRemoved,this,&MainWindow::updateCounts);
-    connect(catalog_,&QAbstractItemModel::rowsInserted,this,[this]{updateVideoTab();requestAspectSample(list_->verticalScrollBar()->value()>0);});
+    connect(catalog_,&QAbstractItemModel::rowsInserted,this,&MainWindow::updateVideoTab);
     connect(catalog_,&QAbstractItemModel::rowsAboutToBeRemoved,this,[this](const QModelIndex&,int first,int last){
         for(int row=first;row<=last;++row) {
             const auto entry=catalog_->entryKey(row);
@@ -610,10 +614,13 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(catalog_,&QAbstractItemModel::rowsRemoved,this,[this]{if(!catalog_->rowCount())aspectSamplePending_=false;updateVideoTab();updateFilter();});
     connect(catalog_,&QAbstractItemModel::modelReset,this,[this]{aspectSamplePending_=false;loggedWarnings_.clear();collectionSelections_.clear();rememberedImages_.clear();list_->clearCardDelays();updateVideoTab();updateFilter();showMetadata();});
     connect(catalog_,&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& first,const QModelIndex& last){
-        updateCounts();showMetadata();if(autoAspect_->isChecked()&&aspectSamplePending_)aspectTimer_->start();
+        updateCounts();showMetadata();if(aspectSamplePending_&&!aspectTimer_->isActive())aspectTimer_->start();
         for(int row=first.row();row<=last.row();++row){const auto& record=catalog_->record(row);if(record.metadataWarning.isEmpty())continue;const auto warning=record.path+"\n"+record.metadataWarning;if(!loggedWarnings_.contains(warning)){loggedWarnings_.insert(warning);logMessage("Warning: "+warning);}}
     });
-    connect(catalog_,&Catalog::scanStateChanged,this,[this](bool scanning){if(!scanning)updateVideoTab();showLibraryMessage(scanning?"Scanning folders…":"Folder scan complete",scanning?0:4000);updateCounts();});
+    connect(catalog_,&Catalog::scanStateChanged,this,[this](bool scanning){
+        if(!scanning){updateVideoTab();requestAspectSample();}
+        showLibraryMessage(scanning?"Scanning folders…":"Folder scan complete",scanning?0:4000);updateCounts();
+    });
     connect(catalog_,&Catalog::scanError,this,[this](const QString& error){showLibraryMessage(error,6000);logMessage("Scan error: "+error);});
     connect(catalog_,&Catalog::folderDiscovered,this,[this](const QString& path){recentFolders_.removeAll(path);recentFolders_.prepend(path);while(recentFolders_.size()>30)recentFolders_.removeLast();saveHistory();});
     connect(queue_,&ConversionQueue::statusBatchStarted,this,[this]{++queueStatusBatchDepth_;catalog_->beginStatusUpdates();});
@@ -648,7 +655,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     wheelChanges_->setChecked(settings.value("browser/wheelChanges",false).toBool());
     recursive_->setChecked(settings.value("browser/recursive",true).toBool());includeVideos_->setChecked(settings.value("browser/includeVideos",true).toBool());
     restoreSettings();setInteractionForPage(sidebar->currentIndex());appliedSearch_=loadFilters_->isChecked()?settings.value("search/applied",search_->text()).toString():QString{};direction->setText(sortOrder_==Qt::AscendingOrder?"Ascending":"Descending");proxy_->sort(sort_->currentData().toInt(),sortOrder_);outputScroll->setVisible(outputToggle->isChecked());outputToggle->setText(outputToggle->isChecked()?"▾ Output queue":"▸ Output queue");
-    catalog_->setAspectSampling(autoAspect_->isChecked());updateMode();updateFilter();updatePresentation();updateCounts();requestAspectSample(false);
+    catalog_->setAspectSampling(autoAspect_->isChecked());updateMode();updateFilter();updatePresentation();updateCounts();
     QTimer::singleShot(0,this,&MainWindow::checkForUpdates);
 
     QTimer::singleShot(0,this,[this]{if(loadFolder_->isChecked()&&!recentFolders_.isEmpty())addPaths({recentFolders_.first()});if(loadFiles_->isChecked())addPaths(lastFiles_);});
@@ -1716,7 +1723,6 @@ void MainWindow::restoreBrowserScroll() {
         selection_->setCurrentIndex(current,QItemSelectionModel::NoUpdate);
         view->horizontalScrollBar()->setValue(state.scroll.x());view->verticalScrollBar()->setValue(state.scroll.y());
         changingAspect_=previous;restoringBrowserScroll_=false;
-        if(statusFilter_->checkedId()==VideoTab)requestAspectSample(true);
     });
 }
 namespace {
@@ -1961,6 +1967,7 @@ void MainWindow::importVideoFrame(const QString& source) {
         collectionSelections_["0:"].files={path};
         rememberedImages_.insert(path);
         catalog_->addGeneratedImage(path);
+        requestAspectSample();
         syncSelection();
         updateCounts();
         if(!convert)return {};
@@ -2022,7 +2029,10 @@ void MainWindow::updateFilter() {
     proxy_->setFilter(f);
     proxy_->setManualOrder(selected?collectionSelection().order:QStringList{});
     syncSelection();syncingSelection_=wasSyncing;updateBackgroundMetadata();updateCounts();
-    if(changed){scrollKey_=key;scrollView_=qobject_cast<QAbstractItemView*>(views_->currentWidget());restoreBrowserScroll();}
+    if(changed){
+        scrollKey_=key;scrollView_=qobject_cast<QAbstractItemView*>(views_->currentWidget());restoreBrowserScroll();
+        if(tab==VideoTab)requestAspectSample(true);
+    }
 }
 void MainWindow::updateBackgroundMetadata() {
     const int sort=sort_->currentData().toInt();
@@ -2051,8 +2061,9 @@ void MainWindow::applyPresentation() {
     table_->setIconSize(QSize(size_->value()/2,size_->value()/2));table_->verticalHeader()->setDefaultSectionSize(std::max(32,size_->value()/2+8));
 }
 void MainWindow::requestAspectSample(bool viewport) {
-    if(!autoAspect_->isChecked()||changingAspect_||restoringBrowserScroll_)return;
-    aspectSamplePending_=true;aspectViewportSample_=viewport||statusFilter_->checkedId()==VideoTab;aspectTimer_->start();
+    if(!autoAspect_->isChecked()||catalog_->scanning()||!catalog_->fileCount())return;
+    if(!viewport)catalog_->setAspectSampling(true); // Read the import sample even when it is offscreen.
+    aspectSamplePending_=true;aspectViewportSample_=viewport;aspectTimer_->start();
 }
 void MainWindow::setThumbnailAspect(int index) {
     index=std::clamp(index,0,4);if(index==aspectIndex_)return;
@@ -2063,10 +2074,10 @@ void MainWindow::setThumbnailAspect(int index) {
     changingAspect_=false;
 }
 void MainWindow::updateAutoThumbnailAspect() {
-    if(!autoAspect_->isChecked()||!aspectSamplePending_)return;
+    if(!aspectSamplePending_||catalog_->scanning())return;
     QVector<int> rows;
-    if(aspectViewportSample_){if(viewMode_->checkedId()!=0)return;for(const auto& index:list_->firstVisibleRow())rows.append(proxy_->mapToSource(index).row());}
-    else for(int row=0;row<std::min(2,catalog_->rowCount());++row)rows.append(row);
+    if(aspectViewportSample_||statusFilter_->checkedId()==VideoTab){if(viewMode_->checkedId()!=0)return;for(const auto& index:list_->firstVisibleRow())rows.append(proxy_->mapToSource(index).row());}
+    else for(int row=0;row<std::min(2,catalog_->fileCount());++row)rows.append(row);
     if(rows.isEmpty())return;
     int choice=-1;
     for(const auto row:rows){const auto& record=catalog_->record(row);if(!record.inspected)return;

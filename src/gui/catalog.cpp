@@ -634,6 +634,22 @@ int CatalogFilter::imageCount() const {
     return imageCount_;
 }
 void CatalogFilter::setFilter(const Filter& filter) {
+    if(filter.filenameOnly!=filter_.filenameOnly||filter.text!=filter_.text) {
+        filenameGroups_.clear();
+        if(filter.filenameOnly) {
+            // Each OR alternative is a group of AND terms. Ignore empty terms while typing.
+            for(const auto alternative:QStringView(filter.text).split(u"||")) {
+                QList<FilenameTerm> terms;
+                for(auto term:alternative.split(u"&&")) {
+                    term=term.trimmed();
+                    const bool exclude=term.startsWith(u'!');
+                    if(exclude)term=term.sliced(1).trimmed();
+                    if(!term.isEmpty())terms.append(FilenameTerm{term.toString(),exclude});
+                }
+                if(!terms.isEmpty())filenameGroups_.append(std::move(terms));
+            }
+        }
+    }
     if(filter_.manualOrder!=filter.manualOrder&&hasManualOrder()) {
         filter_=filter;
         invalidate();
@@ -681,11 +697,14 @@ bool CatalogFilter::filterAcceptsRow(int row,const QModelIndex&) const {
     if(f.libraryOnly&&!catalog->isLibraryFile(r.path))return false;
     if(f.restrictPaths&&!f.paths.contains(f.manualOrder?catalog->entryKey(row):r.path))return false;
     if(f.status==4&&r.status!="Failed")return false;
-    if(f.filenameOnly) {
-        auto keyword=QStringView(f.text).trimmed();
-        const bool exclude=keyword.startsWith(u'!');
-        if(exclude)keyword=keyword.sliced(1).trimmed();
-        if(!keyword.isEmpty()&&QFileInfo(r.path).fileName().contains(keyword,Qt::CaseInsensitive)==exclude)return false;
+    if(!filenameGroups_.isEmpty()) {
+        const auto filename=QFileInfo(r.path).fileName();
+        const bool matches=std::any_of(filenameGroups_.cbegin(),filenameGroups_.cend(),[&filename](const auto& terms) {
+            return std::all_of(terms.cbegin(),terms.cend(),[&filename](const auto& term) {
+                return filename.contains(term.text,Qt::CaseInsensitive)!=term.exclude;
+            });
+        });
+        if(!matches)return false;
     }
     const bool needHaystack=!f.search.trimmed().isEmpty()||(!f.filenameOnly&&!f.text.trimmed().isEmpty());
     const QString haystack=needHaystack?r.path+" "+r.format+" "+dimensions(r)+" "+r.camera+" "+r.lens+" "+r.transfer+" "+r.primaries+" "+r.status+" "+QString::number(r.bits)+" bit "+r.exif.keys().join(' ')+" "+r.exif.values().join(' '):QString{};

@@ -141,7 +141,7 @@ private:
     void updateBackgroundMetadata();
     void updatePresentation();
     void updateAutoThumbnailAspect();
-    void requestAspectSample(bool viewport);
+    void requestAspectSample(bool viewport = false);
     void setThumbnailAspect(int index);
     void updateCounts();
     void showLibraryMessage(const QString& message, int timeout = 0);

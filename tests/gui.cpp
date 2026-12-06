@@ -755,6 +755,12 @@ private slots:
             QCOMPARE(window.filterModel()->index(0,0).data(Catalog::PathRole).toString(),files[2]);
             instant->setText("!08");QCOMPARE(window.filterModel()->rowCount(),1);
             instant->setText("!");QCOMPARE(window.filterModel()->rowCount(),3);
+            instant->setText("08 && !b.jpg");QCOMPARE(window.filterModel()->rowCount(),1);
+            QCOMPARE(window.filterModel()->index(0,0).data(Catalog::PathRole).toString(),files[0]);
+            instant->setText("08b || PHOTO09 && .jpg");QCOMPARE(window.filterModel()->rowCount(),2);
+            instant->setText("08b || 09 && missing");QCOMPARE(window.filterModel()->rowCount(),1);
+            QCOMPARE(window.filterModel()->index(0,0).data(Catalog::PathRole).toString(),files[1]);
+            instant->setText("08b || ");QCOMPARE(window.filterModel()->rowCount(),1);
             instant->setText("PHOTO08");
         }
         auto* search=window.findChild<QLineEdit*>("search");search->setText("name:\"photo08b.jpg\"");QTest::keyClick(search,Qt::Key_Return);
@@ -904,7 +910,7 @@ private slots:
         }
         MainWindow restored;QVERIFY(restored.findChild<QCheckBox*>("portraitThumbnailAspect")->isChecked());
     }
-    void viewportAspectSamplingAndAutoPersistence() {
+    void importAndViewportAspectSampling() {
         appSettings().clear();appSettings().setValue("controls/portraitThumbnailAspect",true);QStringList files;const auto directory=root("viewport-ar");
         for(int i=0;i<30;++i)files.append(makeImage(directory,QString("%1.jpg").arg(i,2,10,QChar('0')),i<15?160:90,i<15?90:160,100));
         {

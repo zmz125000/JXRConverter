@@ -36,7 +36,7 @@ void applyDesktopStyle(int theme) {
     for(auto role:{QPalette::Text,QPalette::WindowText,QPalette::ButtonText})p.setColor(QPalette::Disabled,role,dark?QColor("#aaaaaa"):QColor("#8b9690"));
     app.setPalette(p);
     app.setStyleSheet(R"(
-        QToolBar { spacing: 8px; padding: 8px; }
+        QToolBar { spacing: 8px; padding: 8px; border: none; }
         QToolButton#recentFolders::menu-indicator { image: none; width: 0px; }
         QGroupBox { font-weight: 600; border: 1px solid palette(mid); border-radius: 6px; margin-top: 10px; padding: 12px 8px 8px; }
         QGroupBox::title { subcontrol-origin: margin; left: 10px; }

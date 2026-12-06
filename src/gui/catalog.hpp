@@ -126,7 +126,7 @@ struct Filter {
     int minWidth = 0, minHeight = 0, minMaxEdge = 0;
     double minMegapixels = 0;
     bool literalText = false, today = false;
-    bool filenameOnly = false; // Instant filename filter, with ! to exclude a substring.
+    bool filenameOnly = false; // Instant filename filter with &&, || and !.
     QDate from, to;
 };
 class CatalogFilter : public QSortFilterProxyModel {
@@ -144,6 +144,11 @@ protected:
     bool lessThan(const QModelIndex& left, const QModelIndex& right) const override;
 private:
     Filter filter_;
+    struct FilenameTerm {
+        QString text;
+        bool exclude;
+    };
+    QList<QList<FilenameTerm>> filenameGroups_;
     QHash<QString,int> manualPositions_;
     mutable int imageCount_ = -1;
 };
