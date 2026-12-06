@@ -191,6 +191,7 @@ private:
     QCheckBox* videoGpuToneMapping_;
     ToneControls stillTone_, videoTone_;
     QLineEdit *search_, *instant_, *format_, *output_;
+    QWidget *searchRow_, *metadataFilterPanel_;
     QSlider *size_;
     QSpinBox *minImageEdge_, *quality_, *maxEdge_, *kelvin_, *nits_, *workers_;
     QDoubleSpinBox *megapixels_, *distance_, *exposure_, *rawExposure_, *highlight_, *shoulder_, *shadows_, *midtones_, *highlights_;

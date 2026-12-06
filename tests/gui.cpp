@@ -740,9 +740,13 @@ private slots:
         QStringList files;for(const auto* name:{"photo08_a.jpg","photo08b.jpg","photo09.jpg"})files.append(makeImage(directory,name,32,24,108));
         window.addPaths(files);QTRY_COMPARE(window.catalog()->rowCount(),3);
         auto* instant=window.findChild<QLineEdit*>("instantFilter");auto* filters=window.findChild<QCheckBox*>("metadataFilters");
+        auto* searchRow=window.findChild<QWidget*>("searchRow");
+        auto* metadataPanel=window.findChild<QScrollArea*>("metadataFilterScroll");
+        QVERIFY(searchRow&&metadataPanel);
         const auto placeholder=instant->placeholderText();
         for(bool enabled:{false,true}) {
             filters->setChecked(enabled);QVERIFY(instant->isVisible());QCOMPARE(instant->placeholderText(),placeholder);
+            QCOMPARE(searchRow->isVisible(),enabled);QCOMPARE(metadataPanel->isVisible(),enabled);
             instant->clear();QTest::keyClicks(instant,"08");QCOMPARE(window.filterModel()->rowCount(),2);
             QTest::keyClicks(instant,"_");QCOMPARE(window.filterModel()->rowCount(),1);
             QTest::keyClick(instant,Qt::Key_Backspace);QCOMPARE(window.filterModel()->rowCount(),2);
@@ -755,6 +759,10 @@ private slots:
         }
         auto* search=window.findChild<QLineEdit*>("search");search->setText("name:\"photo08b.jpg\"");QTest::keyClick(search,Qt::Key_Return);
         QCOMPARE(window.filterModel()->rowCount(),1);QCOMPARE(window.filterModel()->index(0,0).data(Catalog::PathRole).toString(),files[1]);
+        window.findChild<QPushButton*>("statusRemember")->click();
+        QVERIFY(!searchRow->isVisible());QVERIFY(instant->isVisible());
+        window.findChild<QPushButton*>("statusAll")->click();
+        QVERIFY(searchRow->isVisible());QVERIFY(instant->isVisible());
         filters->setChecked(false);QCOMPARE(window.filterModel()->rowCount(),1);
         instant->clear();QCOMPARE(window.filterModel()->rowCount(),1);
     }
@@ -787,7 +795,7 @@ private slots:
     void logClearAndPanelWidths() {
         appSettings().clear();MainWindow window;window.show();
         auto* splitter=qobject_cast<QSplitter*>(window.centralWidget());QVERIFY(splitter);
-        QTRY_COMPARE(splitter->sizes().last(),400);
+        QTRY_COMPARE(splitter->sizes().last(),350);
         auto* tabs=window.findChild<QTabWidget*>("settingsTabs");auto* conversion=window.findChild<QScrollArea*>("conversionScroll");auto* output=window.findChild<QScrollArea*>("outputQueueScroll");
         auto* formats=window.findChild<QGroupBox*>("outputFormats");auto* destination=window.findChild<QGroupBox*>("outputDestination");
         QTRY_COMPARE(output->width(),conversion->width());QTRY_COMPARE(destination->width(),formats->width());
@@ -822,7 +830,7 @@ private slots:
         QTRY_COMPARE(output->width(),conversion->width());
         QTRY_COMPARE(progress->width(),destination->width());
         dragHandle(splitter->width()-1);
-        QTRY_VERIFY(tabs->width()<=qRound(originalWidth*0.85));
+        QTRY_VERIFY(tabs->width()<=340);
         QVERIFY(tabs->width()>=tabs->minimumWidth());
         QVERIFY(output->isVisible());
         QTRY_COMPARE(output->width(),conversion->width());
@@ -1354,8 +1362,9 @@ private slots:
         auto* editor=timing->findChild<QLineEdit*>();
         QVERIFY(editor);
         QVERIFY(editor->alignment().testFlag(Qt::AlignLeft));
-        const auto textBounds=timing->rect().adjusted(4,2,-4,-2);
-        QCOMPARE(editor->geometry(),textBounds);
+        QCOMPARE(timing->accessibleName(),QString("Frame rate (Hz)"));
+        QCOMPARE(editor->geometry().left(),4);
+        QVERIFY(editor->geometry().right()<timing->rect().right()-timing->fontMetrics().horizontalAdvance("Hz"));
         QTest::mouseClick(editor,Qt::LeftButton);
         editor->selectAll();
         QTest::keyClicks(editor,"4");
@@ -1364,6 +1373,8 @@ private slots:
         QCOMPARE(timing->value(),4.);
         window.findChild<QCheckBox*>("animationMilliseconds")->setChecked(true);
         QTRY_COMPARE(timing->value(),250.);
+        QCOMPARE(timing->accessibleName(),QString("Frame delay (ms)"));
+        const auto textBounds=editor->geometry();
         timing->setLocale(QLocale::c());
         QTest::mouseClick(editor,Qt::LeftButton);
         editor->selectAll();
@@ -1400,6 +1411,7 @@ private slots:
 
         view->setLayoutDirection(Qt::RightToLeft);
         QTRY_VERIFY(editor->alignment().testFlag(Qt::AlignRight));
+        QVERIFY(editor->geometry().left()>timing->fontMetrics().horizontalAdvance("ms"));
         view->unsetLayoutDirection();
 
         auto* asVideo=window.findChild<QCheckBox*>("animationAsVideo");
@@ -1408,6 +1420,13 @@ private slots:
         asVideo->setChecked(false);
         QTRY_VERIFY(timing->isEnabled());
         QCOMPARE(timing->value(),250.);
+
+        auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
+        tabs->setCurrentWidget(window.findChild<QWidget*>("conversionScroll"));
+        QTRY_VERIFY(!timingAt(2));
+        tabs->setCurrentWidget(window.findChild<QWidget*>("animationConversionScroll"));
+        QTRY_VERIFY(timingAt(2));
+        QCOMPARE(timingAt(2)->value(),250.);
 
         window.findChild<QLineEdit*>("outputDirectory")->setText(root("duplicate-cards-output"));
         QSignalSpy written(window.queue(),&ConversionQueue::outputFinished);
@@ -1419,8 +1438,7 @@ private slots:
         const auto last=apng.lastIndexOf("fcTL");
         QCOMPARE(apng.mid(last+24,4),QByteArray::fromHex("00010004"));
         window.findChild<QDoubleSpinBox*>("animationFrameRate")->setValue(500.);
-        QTRY_VERIFY(timingAt(2));
-        QTRY_COMPARE(timingAt(2)->value(),500.);
+        QTRY_VERIFY(timingAt(2)&&timingAt(2)->value()==500.);
 
         removeCard(0);
         QCOMPARE(model->rowCount(),2);QCOMPARE(pathAt(0),b);QCOMPARE(pathAt(1),a);

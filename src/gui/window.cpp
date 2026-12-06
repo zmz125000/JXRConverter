@@ -291,7 +291,10 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     checkUpdates_=check("Check for updates","checkForUpdates",true);checkUpdates_->setToolTip("Check at startup and on every hour. Updates are installed only when you click Update.");toolbar->addWidget(checkUpdates_);
     auto* splitter=new QSplitter;setCentralWidget(splitter);
     auto* browser=new QWidget;auto* layout=new QVBoxLayout(browser);layout->setContentsMargins(16,16,16,10);layout->setSpacing(10);
-    auto* searchRow=new QHBoxLayout;search_=new QLineEdit;search_->setObjectName("search");search_->setPlaceholderText("Search files and metadata · press Enter");search_->setClearButtonEnabled(true);auto* searchButton=new QPushButton("Search");searchRow->addWidget(search_,1);searchRow->addWidget(searchButton);layout->addLayout(searchRow);
+    searchRow_=new QWidget;searchRow_->setObjectName("searchRow");
+    auto* searchLayout=new QHBoxLayout(searchRow_);searchLayout->setContentsMargins(0,0,0,0);
+    search_=new QLineEdit;search_->setObjectName("search");search_->setPlaceholderText("Search files and metadata · press Enter");search_->setClearButtonEnabled(true);
+    auto* searchButton=new QPushButton("Search");searchLayout->addWidget(search_,1);searchLayout->addWidget(searchButton);layout->addWidget(searchRow_);
     connect(search_,&QLineEdit::returnPressed,this,&MainWindow::applySearch);connect(searchButton,&QPushButton::clicked,this,&MainWindow::applySearch);
     connect(search_,&QLineEdit::textChanged,this,[this](const QString& text){if(text.isEmpty())applySearch();});
     auto* filters=new QHBoxLayout;instant_=new QLineEdit;instant_->setObjectName("instantFilter");instant_->setPlaceholderText("Instant filename filter…");instant_->setClearButtonEnabled(true);filters->addWidget(instant_,1);
@@ -308,7 +311,8 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     minImageEdge_->setToolTip("Minimum longest edge, independent of portrait/landscape. Combined with the minimum MP filter; both must match.");
     megapixels_=real(0,1000,0,1,"minMegapixels");megapixels_->setSuffix(" MP+");megapixels_->setSpecialValueText("Any MP");
     for(auto* w:QList<QWidget*>{minImageEdge_,megapixels_}){w->ensurePolished();w->setMinimumWidth(w->sizeHint().width());imageLimits->addWidget(w);}
-    auto* filterScroll=new QScrollArea;filterScroll->setObjectName("metadataFilterScroll");filterScroll->setWidgetResizable(true);filterScroll->setFrameShape(QFrame::NoFrame);filterScroll->setWidget(advanced);filterScroll->setFixedHeight(90);layout->addWidget(filterScroll);filterScroll->hide();
+    auto* filterScroll=new QScrollArea;filterScroll->setObjectName("metadataFilterScroll");filterScroll->setWidgetResizable(true);filterScroll->setFrameShape(QFrame::NoFrame);filterScroll->setWidget(advanced);filterScroll->setFixedHeight(90);layout->addWidget(filterScroll);
+    metadataFilterPanel_=filterScroll;
     auto* dates=new QHBoxLayout;advancedLayout->addLayout(dates);dateEnabled_=check("Capture date","dateFilter");dateFrom_=new QDateEdit(QDate::currentDate().addDays(-1));dateTo_=new QDateEdit(QDate::currentDate());dateFrom_->setObjectName("dateFrom");dateTo_->setObjectName("dateTo");
     for(auto* date:{dateFrom_,dateTo_}){date->setDisplayFormat("yyyy-MM-dd");date->setCalendarPopup(true);date->setEnabled(false);}
     dates->addWidget(dateEnabled_);dates->addWidget(dateFrom_);dates->addWidget(new QLabel("to"));dates->addWidget(dateTo_);
@@ -442,14 +446,13 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(progressStop_,&QPushButton::clicked,this,&MainWindow::stopQueue);outputLayout->addWidget(progressFrame);sideLayout->addWidget(outputPanel,2,1);
     const auto setInteractionForPage=[this,sidebar,scroll](int index) {
         const auto* page=sidebar->widget(index);
-        if(page!=scroll&&page!=videoPage_&&page!=animationPage_)return;
-        reorderMode_=page==animationPage_;
+        if(page==scroll||page==videoPage_||page==animationPage_)reorderMode_=page==animationPage_;
         updateReorderMode();
     };
     connect(sidebar->tabBar(),&QTabBar::tabBarClicked,this,setInteractionForPage);
     connect(sidebar,&QTabWidget::currentChanged,this,[this,setInteractionForPage](int index){setInteractionForPage(index);updateOutputQueueProfile();updateCounts();if(animationConversionActive())updateAnimationSummary();});
     connect(outputToggle,&QPushButton::toggled,this,[outputScroll,outputToggle](bool on){outputScroll->setVisible(on);outputToggle->setText(on?"▾ Output queue":"▸ Output queue");});
-    splitter->addWidget(browser);splitter->addWidget(sidePanel);splitter->setChildrenCollapsible(false);splitter->setStretchFactor(0,1);splitter->setSizes({1050,400});
+    splitter->addWidget(browser);splitter->addWidget(sidePanel);splitter->setChildrenCollapsible(false);splitter->setStretchFactor(0,1);splitter->setSizes({1100,350});
     auto* spacer=new QWidget;spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);toolbar->addWidget(spacer);
     auto* appearance=addToolBar("Appearance");appearance->setObjectName("appearanceToolbar");appearance->setMovable(false);appearance->setFloatable(false);appearance->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Preferred);
     auto* appearanceSpacer=new QWidget;appearanceSpacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);appearance->addWidget(appearanceSpacer);
@@ -562,7 +565,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(dateEnabled_,&QCheckBox::toggled,this,[this](bool on){dateFrom_->setEnabled(on);dateTo_->setEnabled(on);updateFilter();});
     for(auto* d:{dateFrom_,dateTo_})connect(d,&QDateEdit::dateChanged,this,&MainWindow::updateFilter);
     connect(today_,&QCheckBox::toggled,this,&MainWindow::updateFilter);
-    connect(metadataFilters_,&QCheckBox::toggled,this,[this,filterScroll](bool on){filterScroll->setVisible(on);updateFilter();});
+    connect(metadataFilters_,&QCheckBox::toggled,this,&MainWindow::updateFilter);
     connect(reset,&QPushButton::clicked,this,&MainWindow::resetFilters);
     // Refresh Today across local midnight, including when the application stays open.
     auto* dateRefresh=new QTimer(this);dateRefresh->setInterval(30000);connect(dateRefresh,&QTimer::timeout,this,[this]{if(today_->isChecked())updateFilter();});dateRefresh->start();
@@ -644,7 +647,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     auto settings=appSettings();restoreGeometry(settings.value("window/geometry").toByteArray());viewMode_->button(std::clamp(settings.value("browser/view",0).toInt(),0,2))->setChecked(true);size_->setValue(settings.value("browser/minCellDp",200).toInt());
     wheelChanges_->setChecked(settings.value("browser/wheelChanges",false).toBool());
     recursive_->setChecked(settings.value("browser/recursive",true).toBool());includeVideos_->setChecked(settings.value("browser/includeVideos",true).toBool());
-    restoreSettings();setInteractionForPage(sidebar->currentIndex());appliedSearch_=loadFilters_->isChecked()?settings.value("search/applied",search_->text()).toString():QString{};direction->setText(sortOrder_==Qt::AscendingOrder?"Ascending":"Descending");proxy_->sort(sort_->currentData().toInt(),sortOrder_);filterScroll->setVisible(metadataFilters_->isChecked());outputScroll->setVisible(outputToggle->isChecked());outputToggle->setText(outputToggle->isChecked()?"▾ Output queue":"▸ Output queue");
+    restoreSettings();setInteractionForPage(sidebar->currentIndex());appliedSearch_=loadFilters_->isChecked()?settings.value("search/applied",search_->text()).toString():QString{};direction->setText(sortOrder_==Qt::AscendingOrder?"Ascending":"Descending");proxy_->sort(sort_->currentData().toInt(),sortOrder_);outputScroll->setVisible(outputToggle->isChecked());outputToggle->setText(outputToggle->isChecked()?"▾ Output queue":"▸ Output queue");
     catalog_->setAspectSampling(autoAspect_->isChecked());updateMode();updateFilter();updatePresentation();updateCounts();requestAspectSample(false);
     QTimer::singleShot(0,this,&MainWindow::checkForUpdates);
 
@@ -1560,7 +1563,7 @@ void MainWindow::updateReorderMode() {
         selectedTab?"Drag to box-select files. Click to switch to reordering.":
         reorderMode_?"Open this tab’s selection for reordering.":"Show the selection from this tab.");
     list_->setReorderEnabled(reorder);
-    list_->setCardActionsEnabled(selectedTab);
+    list_->setCardActionsEnabled(selectedTab,animationConversionActive());
     table_->setReorderEnabled(reorder);
 }
 void MainWindow::reorderSelected(const QSet<QString>& entries,const QString& target,bool after) {
@@ -1668,8 +1671,6 @@ void MainWindow::switchBrowserState() {
         viewMode_->button(state.mode)->setChecked(true);aspectIndex_=state.aspect;sortOrder_=state.order;
         {const QSignalBlocker blocker(table_->horizontalHeader());table_->horizontalHeader()->restoreState(state.header);}
         findChild<QPushButton*>("sortDirection")->setText(sortOrder_==Qt::AscendingOrder?"Ascending":"Descending");
-        // Visibility is normally updated by the Filters checkbox's signal.
-        findChild<QScrollArea*>("metadataFilterScroll")->setVisible(metadataFilters_->isChecked());
         const QSignalBlocker blocker(selection_);const bool previous=syncingSelection_;syncingSelection_=true;
         proxy_->sort(sort_->currentData().toInt(),sortOrder_);syncingSelection_=previous;
     }
@@ -1689,7 +1690,6 @@ void MainWindow::switchBrowserState() {
         }
         filterTabKey_=filterKey;
     }
-    findChild<QScrollArea*>("metadataFilterScroll")->setVisible(metadataFilters_->isChecked());
     applyPresentation();
     catalog_->setAspectSampling(autoAspect_->isChecked());
 }
@@ -1994,6 +1994,9 @@ void MainWindow::updateFilter() {
         button->style()->unpolish(button);button->style()->polish(button);button->update();
     }
     switchBrowserState();
+    const bool showFilters=metadataFilters_->isChecked();
+    searchRow_->setVisible(showFilters);
+    metadataFilterPanel_->setVisible(showFilters);
     updateReorderMode();
     jobButton_->setText(collection==2?jobText(viewedJob_):QString("Jobs"));
     const auto key=browserScrollKey();const bool changed=key!=scrollKey_;if(changed)saveBrowserScroll();
@@ -2008,12 +2011,12 @@ void MainWindow::updateFilter() {
     }else if(tab==5)f.paths=rememberedImages_;
     else if(tab==2){const QStringList* files=&temporaryJob_.files;for(const auto& job:savedJobs_)if(job.number==viewedJob_)files=&job.files;f.paths=QSet<QString>(files->cbegin(),files->cend());}
     f.search=appliedSearch_;f.text=instant_->text();f.filenameOnly=true;f.today=today_->isChecked();
-    if(metadataFilters_->isChecked()) {
+    if(showFilters) {
         f.format=format_->text().trimmed();if(range_->currentIndex())f.range=range_->currentText();
         f.minMaxEdge=minImageEdge_->value();f.minMegapixels=megapixels_->value();
         if(dateEnabled_->isChecked()&&!f.today){f.from=dateFrom_->date();f.to=dateTo_->date();}
     }
-    const bool dates=metadataFilters_->isChecked()&&dateEnabled_->isChecked()&&!f.today;
+    const bool dates=showFilters&&dateEnabled_->isChecked()&&!f.today;
     dateEnabled_->setEnabled(!f.today);dateFrom_->setEnabled(dates);dateTo_->setEnabled(dates);
     const bool wasSyncing=syncingSelection_;syncingSelection_=true;
     proxy_->setFilter(f);

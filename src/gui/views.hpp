@@ -17,7 +17,7 @@ public:
     void setPresentation(bool grid, int size, double aspect = 1.0);
     void setSmoothScrolling(bool enabled);
     void setReorderEnabled(bool enabled);
-    void setCardActionsEnabled(bool enabled);
+    void setCardActionsEnabled(bool enabled, bool timingVisible);
     void setCardTiming(unsigned delayUs,unsigned minimumUs,bool milliseconds,bool enabled);
     unsigned cardDelay(const QString& entry) const;
     void setCardDelay(const QString& entry,unsigned delayUs);
@@ -100,7 +100,7 @@ public:
     double aspect = 1.0;
     bool fill = false;
     bool cardActions = false;
-    bool cardTimingEditable = false, timingMilliseconds = false;
+    bool cardTimingVisible = false, cardTimingEditable = false, timingMilliseconds = false;
     unsigned defaultDelay = 1000000, minimumDelay = 1000;
     QHash<QString,unsigned> cardDelays;
     mutable QSet<QPersistentModelIndex> paintedTimingCards;

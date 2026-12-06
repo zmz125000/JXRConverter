@@ -148,6 +148,12 @@ public:
         lineEdit()->setFrame(false);
         lineEdit()->setStyleSheet("padding: 0; border: 0; background: transparent;");
     }
+    void setUnit(const QString& unit) {
+        if(unit_==unit)return;
+        unit_=unit;
+        placeEditor();
+        update();
+    }
     unsigned minimumDelay = 0;
     double committedValue = 0.;
 protected:
@@ -157,9 +163,9 @@ protected:
         case QEvent::Resize:
         case QEvent::Show:
         case QEvent::StyleChange:
+        case QEvent::FontChange:
         case QEvent::LayoutDirectionChange:
-            // The child clips its own text and selection to this area, inside the painted border.
-            lineEdit()->setGeometry(rect().adjusted(4,2,-4,-2));
+            placeEditor();
             break;
         default:break;
         }
@@ -171,6 +177,10 @@ protected:
         painter.setPen(palette().mid().color());
         painter.setBrush(palette().base());
         painter.drawRoundedRect(QRectF(rect()).adjusted(.5,.5,-.5,-.5),4,4);
+        painter.setPen(palette().text().color());
+        const auto area=rect().adjusted(4,2,-4,-2);
+        const QRect unitArea(area.right()-unitWidth()+1,area.top(),unitWidth(),area.height());
+        painter.drawText(QStyle::visualRect(layoutDirection(),rect(),unitArea),Qt::AlignCenter,unit_);
     }
     void wheelEvent(QWheelEvent* event) override {event->ignore();}
     QString textFromValue(double value) const override {
@@ -183,6 +193,14 @@ protected:
         if(text.endsWith(format.decimalPoint()))text.chop(format.decimalPoint().size());
         return text;
     }
+private:
+    int unitWidth() const {return fontMetrics().horizontalAdvance(unit_);}
+    void placeEditor() {
+        // Reserve space for the unit and keep scrolling text inside the frame.
+        const QRect area=rect().adjusted(4,2,-8-unitWidth(),-2);
+        lineEdit()->setGeometry(QStyle::visualRect(layoutDirection(),rect(),area));
+    }
+    QString unit_;
 };
 class FileReorder : public QObject {
 public:
@@ -316,11 +334,12 @@ FileListView::FileListView(QWidget* parent):QListView(parent),reorder_(new FileR
     });
 }
 void FileListView::setReorderEnabled(bool enabled) {reorder_->setEnabled(enabled);setSelectionRectVisible(!enabled);}
-void FileListView::setCardActionsEnabled(bool enabled) {
+void FileListView::setCardActionsEnabled(bool enabled,bool timingVisible) {
     auto* delegate=dynamic_cast<ThumbnailDelegate*>(itemDelegate());
-    if(!delegate||delegate->cardActions==enabled)return;
-    if(!enabled)finishCardTiming();
+    if(!delegate||(delegate->cardActions==enabled&&delegate->cardTimingVisible==timingVisible))return;
+    if(!enabled||!timingVisible)finishCardTiming();
     delegate->cardActions=enabled;
+    delegate->cardTimingVisible=timingVisible;
     viewport()->update();
 }
 void FileListView::setCardTiming(unsigned delayUs,unsigned minimumUs,bool milliseconds,bool enabled) {
@@ -356,7 +375,7 @@ void FileListView::updateCardTimingFields() {
     if(!delegate)return;
     // Retain controls across partial repaints and discard fields outside the viewport.
     const auto visible=[this,delegate](const QModelIndex& index) {
-        return grid_&&delegate->cardActions&&index.isValid()&&!index.data(Catalog::VideoRole).toBool()&&
+        return grid_&&delegate->cardActions&&delegate->cardTimingVisible&&index.isValid()&&!index.data(Catalog::VideoRole).toBool()&&
             cardTimingRect(visualRect(index)).intersects(viewport()->rect());
     };
     for(auto it=timingFields_.begin();it!=timingFields_.end();) {
@@ -402,6 +421,7 @@ void FileListView::updateCardTimingFields() {
                 field->setDecimals(ms?3:4);
                 field->setRange(ms?delegate->minimumDelay/1000.:1000000./600000000.,ms?600000.:1000000./delegate->minimumDelay);
                 field->setSingleStep(ms?1.:.1);
+                field->setUnit(ms?tr("ms"):tr("Hz"));
                 field->minimumDelay=delegate->minimumDelay;
                 field->setAccessibleName(ms?tr("Frame delay (ms)"):tr("Frame rate (Hz)"));
                 field->setToolTip(field->accessibleName());
@@ -642,7 +662,7 @@ void ThumbnailDelegate::paint(QPainter* painter,const QStyleOptionViewItem& opti
     painter->save();painter->setRenderHint(QPainter::Antialiasing);
     const bool selected=option.state&QStyle::State_Selected;
     const bool showActions=grid&&cardActions;
-    const bool showTiming=showActions&&!index.data(Catalog::VideoRole).toBool();
+    const bool showTiming=showActions&&cardTimingVisible&&!index.data(Catalog::VideoRole).toBool();
     const QRect tile=option.rect.adjusted(grid?5:2,grid?5:2,grid?-5:-2,grid?-5:-2);
     painter->setPen(selected?QPen(QColor("#2e8069"),2):QPen(option.palette.mid().color(),1));
     painter->setBrush(selected?option.palette.highlight().color():option.palette.base().color());painter->drawRoundedRect(tile,7,7);
