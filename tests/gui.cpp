@@ -811,7 +811,7 @@ private slots:
         instant->setText("!$gif || animated");QCOMPARE(model->rowCount(),4);
 
         instant->setText("still || video");
-        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("(still || video) && ($vid || $gif)"));
+        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("(still || video) && $vid"));
         QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-video.mkv"));
         instant->clear();QCOMPARE(model->rowCount(),4);
         instant->setText("scene && $gif");QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-animated.png"));
@@ -819,8 +819,18 @@ private slots:
         tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("scene && $gif"));QCOMPARE(model->rowCount(),1);
         tabs->setCurrentIndex(0);QCOMPARE(instant->text(),QString("still || video"));QCOMPARE(model->rowCount(),2);
         instant->clear();
-        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("$vid || $gif"));QCOMPARE(model->rowCount(),2);
+        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("$vid"));QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-video.mkv"));
+        auto* videoAcceptGif=window.findChild<QCheckBox*>("videoAcceptGif");
+        QVERIFY(videoAcceptGif&&!videoAcceptGif->isChecked());
+        videoAcceptGif->setChecked(true);
+        QCOMPARE(instant->text(),QString("$vid || $gif"));QCOMPARE(model->rowCount(),2);
         tabs->setCurrentIndex(0);QVERIFY(instant->text().isEmpty());QCOMPARE(model->rowCount(),4);
+        instant->setText("still || video");
+        tabs->setCurrentIndex(1);QCOMPARE(instant->text(),QString("(still || video) && ($vid || $gif)"));QCOMPARE(model->rowCount(),1);QCOMPARE(shown(),QString("scene-video.mkv"));
+        videoAcceptGif->setChecked(false);
+        QCOMPARE(instant->text(),QString("(still || video) && $vid"));QCOMPARE(model->rowCount(),1);
+        tabs->setCurrentIndex(0);QCOMPARE(instant->text(),QString("still || video"));QCOMPARE(model->rowCount(),2);
+        instant->clear();QCOMPARE(model->rowCount(),4);
     }
     void fileListResizeKeepsVisibleImage() {
         QStandardItemModel model(600,1);

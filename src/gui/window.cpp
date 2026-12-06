@@ -682,7 +682,7 @@ QList<QWidget*> MainWindow::persistentControls() const {
     return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
         exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
         convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
-        findChild<QPushButton*>("toggleOutput"),videoMode_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
+        findChild<QPushButton*>("toggleOutput"),videoMode_,videoAcceptGif_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
         videoAudio_,videoAudioBitrate_,videoMaxEdge_,videoExposure_,videoGpuToneMapping_,animationFormat_,animationTransfer_,animationMilliseconds_,animationSlowMotion_,animationAlignment_,animationEdge_,animationAsVideo_,animationStack_,animationResize_,animationGifIndexedColor_}
         +stillTone_.settings()+videoTone_.settings();
 }
@@ -839,6 +839,24 @@ QWidget* MainWindow::buildVideoControls() {
     videoMode_->setToolTip("Automatic keeps source pixel values when possible. Process pixels uses the float32 pipeline for every frame.");
     general->addRow("Mode",videoMode_);
     layout->addLayout(general);
+    videoAcceptGif_=check("Accept GIF formats","videoAcceptGif",appSettings().value("video/acceptGif",false).toBool());
+    videoAcceptGif_->setToolTip("Include GIF and animated images such as APNG, animated WebP, JXL, AVIF and HEIF in the video tab filter.");
+    connect(videoAcceptGif_,&QCheckBox::toggled,this,[this](bool on){
+        appSettings().setValue("video/acceptGif",on);
+        if(!instantBeforeVideo_)return;
+        auto expected=[](const QString& original,bool acceptGif){
+            auto query=original.trimmed();
+            if(query.isEmpty())return QString(acceptGif?"$vid || $gif":"$vid");
+            if(query.contains("||"))query="("+query+")";
+            return query+(acceptGif?" && ($vid || $gif)":" && $vid");
+        };
+        if(instant_->text()==expected(*instantBeforeVideo_,!on)) {
+            const QSignalBlocker blocker(instant_);
+            instant_->setText(expected(*instantBeforeVideo_,on));
+            updateFilter();
+        }
+    });
+    layout->addWidget(videoAcceptGif_);
 
     auto* formats=new QGroupBox("Output");
     auto* formatForm=new QFormLayout(formats);
@@ -1994,9 +2012,17 @@ void MainWindow::updateVideoTab() {
 
 void MainWindow::switchInstantFilter(bool video) {
     if(video==instantBeforeVideo_.has_value())return;
+    const auto generated=[this](const QString& original){
+        const bool acceptGif=videoAcceptGif_->isChecked();
+        auto query=original.trimmed();
+        if(query.isEmpty())return QString(acceptGif?"$vid || $gif":"$vid");
+        if(query.contains("||"))query="("+query+")";
+        return query+(acceptGif?" && ($vid || $gif)":" && $vid");
+    };
     const QSignalBlocker blocker(instant_);
     if(!video) {
-        videoInstantFilters_.insert(filterTabKey_,{*instantBeforeVideo_,instant_->text()});
+        if(instant_->text()==generated(*instantBeforeVideo_))videoInstantFilters_.remove(filterTabKey_);
+        else videoInstantFilters_.insert(filterTabKey_,{*instantBeforeVideo_,instant_->text()});
         instant_->setText(*instantBeforeVideo_);
         instantBeforeVideo_.reset();
         return;
@@ -2007,12 +2033,7 @@ void MainWindow::switchInstantFilter(bool video) {
         instant_->setText(saved->edited);
         return;
     }
-    auto query=instantBeforeVideo_->trimmed();
-    if(query.isEmpty())instant_->setText("$vid || $gif");
-    else {
-        if(query.contains("||"))query="("+query+")";
-        instant_->setText(query+" && ($vid || $gif)");
-    }
+    instant_->setText(generated(*instantBeforeVideo_));
 }
 
 void MainWindow::updateFilter() {

@@ -190,7 +190,7 @@ private:
     QFormLayout *videoEncoderForm_, *videoAudioForm_;
     QString videoSettingsEncoder_;
     QDoubleSpinBox* videoExposure_;
-    QCheckBox* videoGpuToneMapping_;
+    QCheckBox *videoAcceptGif_, *videoGpuToneMapping_;
     ToneControls stillTone_, videoTone_;
     QLineEdit *search_, *instant_, *format_, *output_;
     QWidget *searchRow_, *metadataFilterPanel_;
