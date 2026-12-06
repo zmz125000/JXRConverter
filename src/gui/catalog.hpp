@@ -11,11 +11,9 @@
 #include <atomic>
 #include <functional>
 #include <memory>
-#include <optional>
 class QRunnable;
 
 namespace jxrc::gui {
-struct ImageSourceBuffer;
 struct Record {
     QString path, name, format, camera, lens, transfer, primaries;
     QString status = "Ready", error, metadataWarning;
@@ -24,7 +22,6 @@ struct Record {
     double aperture = 0, shutter = 0, focal = 0;
     double displayAspect = 0;
     bool animated = false, video = false, raw = false, gainmap = false, hdr = false, inspected = false, thumbnailPending = false, thumbnailFailed = false;
-    std::optional<bool> animationHeader;
     QDateTime captured, created, modified;
     QDateTime imageDate() const { return captured.isValid()?captured:modified.isValid()?modified:created; }
     double aspectRatio() const { return displayAspect>0?displayAspect:height>0?double(width)/height:0; }
@@ -65,7 +62,7 @@ public:
     void removePaths(const QStringList& paths);
     void clearLibrary();
     void clear();
-    void setBackgroundMetadata(bool enabled, bool animationFilter = false);
+    void setBackgroundMetadata(bool enabled);
     void setStatus(const QString& path, const QString& status, const QString& error = {});
     void beginStatusUpdates();
     void endStatusUpdates();
@@ -98,7 +95,7 @@ private:
     mutable QHash<QString,int> rowsByPath_;
     mutable bool rowIndexValid_ = false;
     int statusUpdateDepth_ = 0, firstStatusRow_ = -1, lastStatusRow_ = -1;
-    QSet<QString> known_, videoPaths_, artifacts_, artifactOnly_, pendingAnimationMetadata_;
+    QSet<QString> known_, videoPaths_, artifacts_, artifactOnly_;
     QThreadPool scans_, workers_;
     QSemaphore sourceReadSlots_{2}; // At most two source handles, shared by thumbnails and metadata.
     static constexpr int ThumbnailBudget = 6;
@@ -108,8 +105,7 @@ private:
     QStringList metadataQueue_;
     QString metadataPath_;
     QRunnable* metadataTask_ = nullptr;
-    bool backgroundMetadata_ = true, animationFilterMetadata_ = false;
-    QCache<QString,std::shared_ptr<ImageSourceBuffer>> animationSources_{32*1024}; // Source bytes in KiB.
+    bool backgroundMetadata_ = true;
     QCache<QString, QImage> cache_{128*1024}; // 128 MiB of 8-bit RGBA thumbnails; costs in KiB.
     QStringList visibleThumbnails_;
     QMap<QString, std::shared_ptr<std::atomic_bool>> thumbnailJobs_;
@@ -142,7 +138,6 @@ public:
     void setManualOrder(const QStringList& paths);
     bool hasManualOrder() const { return !manualPositions_.isEmpty(); }
     int imageCount() const;
-    bool needsAnimationMetadata() const { return filenameUsesAnimation_; }
 protected:
     bool filterAcceptsRow(int row, const QModelIndex& parent) const override;
     bool lessThan(const QModelIndex& left, const QModelIndex& right) const override;
@@ -153,7 +148,7 @@ private:
     using FilenamePredicate = std::function<bool(QStringView,MediaType)>;
     FilenamePredicate parseFilenameFilter(QStringView expression,int depth=0);
     FilenamePredicate filenameFilter_;
-    bool filenameUsesAnimation_ = false;
+    bool filenameUsesMediaType_ = false;
     QHash<QString,int> manualPositions_;
     mutable int imageCount_ = -1;
 };

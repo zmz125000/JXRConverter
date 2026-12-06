@@ -2066,7 +2066,7 @@ void MainWindow::updateBackgroundMetadata() {
     const bool basicSort=sort==Catalog::Name||sort==Catalog::Format||sort==Catalog::Size||sort==Catalog::Created||sort==Catalog::Modified||sort==Catalog::Status||sort==Catalog::Path||sort==Catalog::Error;
     const bool metadataSort=!basicSort;
     const bool metadataFilter=metadataFilters_->isChecked()&&(!format_->text().trimmed().isEmpty()||range_->currentIndex()!=0||minImageEdge_->value()>0||megapixels_->value()>0||dateEnabled_->isChecked());
-    catalog_->setBackgroundMetadata(metadataSort||metadataFilter||today_->isChecked()||!appliedSearch_.trimmed().isEmpty(),proxy_->needsAnimationMetadata());
+    catalog_->setBackgroundMetadata(metadataSort||metadataFilter||today_->isChecked()||!appliedSearch_.trimmed().isEmpty());
 }
 void MainWindow::updatePresentation() {
     saveBrowserScroll();
