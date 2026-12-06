@@ -67,6 +67,7 @@ signals:
     void statusBatchFinished();
     void statusChanged(const QString& path, const QString& state, const QString& detail);
     void outputStarted(qint64 batch, const QString& input, const QString& output);
+    void artifactsPublished(const QStringList& paths);
     void outputFinished(qint64 batch, const QString& input, const QString& output, const QString& state);
     void mediaProgress(const QString& output, int percent);
     void progress(int finished, int total, int active);

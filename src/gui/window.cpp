@@ -121,7 +121,7 @@ protected:
     QStyleOptionButton buttonOption() const {
         QStyleOptionButton option;option.initFrom(this);option.text=text();option.icon=icon();option.iconSize=iconSize();
         if(isDown())option.state|=QStyle::State_Sunken;else option.state|=QStyle::State_Raised;
-        if(isChecked())option.state|=QStyle::State_On;
+        if(isChecked()||property("linkedSelection").toBool())option.state|=QStyle::State_On;
         return option;
     }
 public:
@@ -142,6 +142,7 @@ class JobButton : public PopupButton {
     void matchWidth() {setMaximumWidth(widthLimit());updateGeometry();update();}
 public:
     explicit JobButton(QPushButton* reference):reference_(reference) {
+        appearance_.setProperty("collectionTab",true);
         setSizePolicy(QSizePolicy::Maximum,QSizePolicy::Fixed);
         reference_->installEventFilter(this);matchWidth();timer_.setInterval(30);
         connect(&timer_,&QTimer::timeout,this,[this]{++offset_;update();});
@@ -156,6 +157,7 @@ protected:
     void hideEvent(QHideEvent* event) override {timer_.stop();offset_=0;PopupButton::hideEvent(event);}
     void paintEvent(QPaintEvent* event) override {
         syncAppearance();auto option=buttonOption();
+
         const auto content=style()->subElementRect(QStyle::SE_PushButtonContents,&option,&appearance_);
         const int textWidth=fontMetrics().size(Qt::TextShowMnemonic,text()).width();
         if(lastText_!=text()){lastText_=text();offset_=0;}
@@ -357,7 +359,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     auto* libraryActions=new QWidget;libraryActions->setObjectName("libraryActions");auto* actionsLayout=new QHBoxLayout(libraryActions);actionsLayout->setContentsMargins(0,0,0,0);actionsLayout->addWidget(counts_,1);
     statusFilter_=new QButtonGroup(this);statusFilter_->setObjectName("statusFilter");statusFilter_->setExclusive(true);
     auto separator=[actionsLayout](const char* name){auto* line=new ToolbarSeparator;line->setObjectName(name);actionsLayout->addWidget(line);};
-    auto tab=[this,actionsLayout](const QString& text,int id,const char* name){auto* button=new QPushButton(text);button->setObjectName(name);button->setCheckable(true);statusFilter_->addButton(button,id);actionsLayout->addWidget(button);return button;};
+    auto tab=[this,actionsLayout](const QString& text,int id,const char* name){auto* button=new QPushButton(text);button->setObjectName(name);button->setCheckable(true);button->setProperty("collectionTab",true);statusFilter_->addButton(button,id);actionsLayout->addWidget(button);return button;};
     cancelJob_=new QPushButton("Cancel job");cancelJob_->setObjectName("cancelJob");cancelJob_->setToolTip("Cancel pending outputs and stop active video encodes. Active image conversions finish.");actionsLayout->addWidget(cancelJob_);cancelJob_->hide();connect(cancelJob_,&QPushButton::clicked,this,[this]{queue_->cancelBatch(viewedJob_);updateCounts();});
     jobButton_=new JobButton(cancelJob_);jobButton_->setObjectName("statusJob");jobButton_->setCheckable(true);statusFilter_->addButton(jobButton_,2);actionsLayout->addWidget(jobButton_);
     jobMenu_=new QMenu(jobButton_);jobMenu_->setObjectName("jobMenu");jobActions_=new QActionGroup(jobMenu_);jobActions_->setExclusive(true);jobButton_->setMenu(jobMenu_);jobButton_->setToolTip("Show the selected job and choose a job. Scroll over this button to switch jobs. Counts: finished / all / skipped / failed (images).");
@@ -505,7 +507,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
             const auto& record=catalog_->record(proxy_->mapToSource(index).row());const QDate captured=record.imageDate().date();const QString cameraName=record.camera,formatName=record.format;const int depth=record.bits;camera->setEnabled(!cameraName.isEmpty());bits->setEnabled(depth>0);date->setEnabled(captured.isValid());start->setEnabled(captured.isValid());end->setEnabled(captured.isValid());
             const auto queueSelection=selectedPaths();
             QAction* addToImageList=nullptr;
-            if(statusFilter_->checkedId()==2) {
+            if(collectionTab()==2||collectionTab()==3) {
                 addToImageList=menu.addAction("Add to image list");
                 addToImageList->setObjectName("addToImageList");
                 addToImageList->setEnabled(!queueSelection.isEmpty());
@@ -526,7 +528,11 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
             else if(action==convertImage){convertPaths({currentImage},selectedTargets(),false,true);}
             else if(action&&action->parent()==convertTo){convertPaths({currentImage},{Target(action->data().toInt())},true,true);}
             else if(addToImageList&&action==addToImageList) {
-                for(const auto& path:queueSelection)selectedImages_.insert(path);
+                QStringList outputOnly;
+                for(const auto& path:queueSelection)if(!catalog_->isLibraryFile(path))outputOnly.append(path);
+                if(!outputOnly.isEmpty())catalog_->addPaths(outputOnly,false);
+                auto& files=collectionSelections_["0:"].files;
+                for(const auto& path:queueSelection)files.insert(path);
                 statusFilter_->button(0)->setChecked(true);
                 updateFilter();
             }
@@ -560,7 +566,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(reset,&QPushButton::clicked,this,&MainWindow::resetFilters);
     // Refresh Today across local midnight, including when the application stays open.
     auto* dateRefresh=new QTimer(this);dateRefresh->setInterval(30000);connect(dateRefresh,&QTimer::timeout,this,[this]{if(today_->isChecked())updateFilter();});dateRefresh->start();
-    const auto resetManualSort=[this]{if(statusFilter_->checkedId()==1)proxy_->setManualOrder({});};
+    const auto resetManualSort=[this]{if(statusFilter_->checkedId()==1){collectionSelection().order.clear();proxy_->setManualOrder({});}};
     connect(sort_,&QComboBox::currentIndexChanged,this,[this,resetManualSort]{resetManualSort();proxy_->sort(sort_->currentData().toInt(),sortOrder_);updateBackgroundMetadata();});
     connect(direction,&QPushButton::clicked,this,[this,direction,resetManualSort]{resetManualSort();sortOrder_=sortOrder_==Qt::AscendingOrder?Qt::DescendingOrder:Qt::AscendingOrder;direction->setText(sortOrder_==Qt::AscendingOrder?"Ascending":"Descending");proxy_->sort(sort_->currentData().toInt(),sortOrder_);});
     connect(table_->horizontalHeader(),&QHeaderView::sortIndicatorChanged,this,[this,direction,resetManualSort](int column,Qt::SortOrder order){resetManualSort();sortOrder_=order;sort_->setCurrentIndex(sort_->findData(column));direction->setText(order==Qt::AscendingOrder?"Ascending":"Descending");});
@@ -581,7 +587,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
         // Only visible rows can appear in the proxy's deselection signal.
         paths.clear();
         for(const auto& index:visible)paths.insert(index.data(Catalog::EntryRole).toString());
-        if(&paths==&selectedImages_)catalog_->pruneDuplicates(selectedImages_);
+        if(statusFilter_->checkedId()!=1)pruneCollectionCopies();
         updateCounts();
     };
     for(auto* view:QList<QAbstractItemView*>{list_,table_})connect(view,&QAbstractItemView::clicked,this,[this](const QModelIndex& index){rememberedImages_.insert(index.data(Catalog::PathRole).toString());showMetadata();});
@@ -591,19 +597,20 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
         for(int row=first;row<=last;++row) {
             const auto entry=catalog_->entryKey(row);
             list_->setCardDelay(entry,0);
-            selectedTabImages_.remove(entry);
-            if(catalog_->isDuplicate(row))continue;
-            selectedImages_.remove(entry);rememberedImages_.remove(entry);
-            for(auto& selected:jobSelections_)selected.remove(entry);
+            for(auto& selected:collectionSelections_) {
+                selected.files.remove(entry);selected.highlighted.remove(entry);
+                selected.copies.remove(entry);selected.order.removeAll(entry);
+            }
+            if(!catalog_->isDuplicate(row))rememberedImages_.remove(entry);
         }
     });
     connect(catalog_,&QAbstractItemModel::rowsRemoved,this,[this]{if(!catalog_->rowCount())aspectSamplePending_=false;updateVideoTab();updateFilter();});
-    connect(catalog_,&QAbstractItemModel::modelReset,this,[this]{aspectSamplePending_=false;loggedWarnings_.clear();selectedImages_.clear();selectedTabImages_.clear();jobSelections_.clear();rememberedImages_.clear();list_->clearCardDelays();updateVideoTab();updateFilter();showMetadata();});
+    connect(catalog_,&QAbstractItemModel::modelReset,this,[this]{aspectSamplePending_=false;loggedWarnings_.clear();collectionSelections_.clear();rememberedImages_.clear();list_->clearCardDelays();updateVideoTab();updateFilter();showMetadata();});
     connect(catalog_,&QAbstractItemModel::dataChanged,this,[this](const QModelIndex& first,const QModelIndex& last){
         updateCounts();showMetadata();if(autoAspect_->isChecked()&&aspectSamplePending_)aspectTimer_->start();
         for(int row=first.row();row<=last.row();++row){const auto& record=catalog_->record(row);if(record.metadataWarning.isEmpty())continue;const auto warning=record.path+"\n"+record.metadataWarning;if(!loggedWarnings_.contains(warning)){loggedWarnings_.insert(warning);logMessage("Warning: "+warning);}}
     });
-    connect(catalog_,&Catalog::scanStateChanged,this,[this](bool scanning){showLibraryMessage(scanning?"Scanning folders…":"Folder scan complete",scanning?0:4000);updateCounts();});
+    connect(catalog_,&Catalog::scanStateChanged,this,[this](bool scanning){if(!scanning)updateVideoTab();showLibraryMessage(scanning?"Scanning folders…":"Folder scan complete",scanning?0:4000);updateCounts();});
     connect(catalog_,&Catalog::scanError,this,[this](const QString& error){showLibraryMessage(error,6000);logMessage("Scan error: "+error);});
     connect(catalog_,&Catalog::folderDiscovered,this,[this](const QString& path){recentFolders_.removeAll(path);recentFolders_.prepend(path);while(recentFolders_.size()>30)recentFolders_.removeLast();saveHistory();});
     connect(queue_,&ConversionQueue::statusBatchStarted,this,[this]{++queueStatusBatchDepth_;catalog_->beginStatusUpdates();});
@@ -614,6 +621,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
         }
     });
     connect(queue_,&ConversionQueue::outputStarted,this,[this](qint64 batch,const QString& input,const QString& output){updateJobOutput(batch,input,output,"Running");});
+    connect(queue_,&ConversionQueue::artifactsPublished,catalog_,&Catalog::addOutputArtifacts);
     connect(queue_,&ConversionQueue::outputFinished,this,[this](qint64 batch,const QString& input,const QString& output,const QString& state){updateJobOutput(batch,input,output,state);});
     connect(queue_,&ConversionQueue::mediaProgress,this,[this](const QString& output,int percent){
         queueState_->setText(QString("Encoding %1 · %2%").arg(QFileInfo(output).fileName()).arg(percent));
@@ -661,7 +669,7 @@ const char* settingProperty(QWidget* widget) {
 QList<QWidget*> MainWindow::persistentControls() const {
     return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
         exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
-        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
+        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
         findChild<QPushButton*>("toggleOutput"),videoMode_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
         videoAudio_,videoAudioBitrate_,videoMaxEdge_,videoExposure_,videoGpuToneMapping_,animationFormat_,animationTransfer_,animationMilliseconds_,animationSlowMotion_,animationAlignment_,animationEdge_,animationAsVideo_,animationStack_,animationResize_,animationGifIndexedColor_}
         +stillTone_.settings()+videoTone_.settings();
@@ -1315,6 +1323,10 @@ QWidget* MainWindow::buildControls() {
     connect(clearTargets,&QPushButton::clicked,this,[this]{const QSignalBlocker blocker(targets_);for(int i=0;i<targets_->count();++i)targets_->item(i)->setCheckState(Qt::Unchecked);updateMode();});
     connect(allTargets,&QPushButton::clicked,this,[this]{const QSignalBlocker blocker(targets_);for(int i=0;i<targets_->count();++i){auto* item=targets_->item(i);if(item->flags()&Qt::ItemIsEnabled)item->setCheckState(Qt::Checked);}updateMode();});
     outputFormatsLayout->addLayout(targetActions);
+    acceptGif_=check("Accept GIF formats","acceptGif",appSettings().value("conversion/acceptGif",true).toBool());
+    acceptGif_->setToolTip("Include GIF and animated images such as APNG, animated WebP, JXL, AVIF and HEIF in image conversion.");
+    connect(acceptGif_,&QCheckBox::toggled,this,[](bool on){appSettings().setValue("conversion/acceptGif",on);});
+    outputFormatsLayout->addWidget(acceptGif_);
     exif_=check("Keep EXIF","keepExif",true);exif_->setToolTip("Retain photographic EXIF, including camera, capture date, exposure and GPS, when present. Processed exports update orientation and dimensions; source raster offsets, thumbnails and maker notes are excluded.");transcode_=check("JXL lossless JPEG transcoding","jpegTranscoding");
     transcode_->setToolTip("Store eligible SDR JPEG coefficients directly in JXL without RGB decoding or additional image loss. Ignores the quality preset for these JPEGs; other inputs use their normal conversion path. Exposure or resizing disables transcoding. Enable Keep EXIF to allow original JPEG byte reconstruction.");
     outputFormatsLayout->addWidget(exif_);outputFormatsLayout->addWidget(transcode_);
@@ -1480,12 +1492,45 @@ Options MainWindow::optionsForTarget(Target target) const {
     }
     validate(o);return o;
 }
-QSet<QString>& MainWindow::imageSelection() {return statusFilter_->checkedId()==1?selectedTabImages_:statusFilter_->checkedId()==2?jobSelections_[viewedJob_]:selectedImages_;}
+QSet<QString> MainWindow::CollectionSelection::entries() const {
+    auto keys=files;
+    for(auto it=copies.cbegin();it!=copies.cend();++it)keys.insert(it.key());
+    return keys;
+}
+int MainWindow::collectionTab() const {
+    const int tab=statusFilter_->checkedId();
+    return tab==1?selectionCollectionTab_:tab;
+}
+QString MainWindow::collectionKey(int tab) const {
+    return QString::number(tab)+":"+(tab==2?QString::number(viewedJob_):QString{});
+}
+QString MainWindow::browserPageKey() const {
+    const auto key=collectionKey(collectionTab());
+    return statusFilter_->checkedId()==1?"1:"+key:key;
+}
+MainWindow::CollectionSelection& MainWindow::collectionSelection() {
+    return collectionSelections_[collectionKey(collectionTab())];
+}
+const MainWindow::CollectionSelection& MainWindow::collectionSelection() const {
+    static const CollectionSelection empty;
+    const auto it=collectionSelections_.constFind(collectionKey(collectionTab()));
+    return it==collectionSelections_.cend()?empty:it.value();
+}
+QSet<QString>& MainWindow::imageSelection() {
+    auto& state=collectionSelection();
+    return statusFilter_->checkedId()==1?state.highlighted:state.files;
+}
 const QSet<QString>& MainWindow::imageSelection() const {
-    if(statusFilter_->checkedId()==1)return selectedTabImages_;
-    if(statusFilter_->checkedId()!=2)return selectedImages_;
-    const auto it=jobSelections_.constFind(viewedJob_);static const QSet<QString> empty;
-    return it==jobSelections_.cend()?empty:it.value();
+    const auto& state=collectionSelection();
+    return statusFilter_->checkedId()==1?state.highlighted:state.files;
+}
+void MainWindow::pruneCollectionCopies() {
+    auto& state=collectionSelection();
+    QSet<QString> orphaned;
+    for(auto it=state.copies.cbegin();it!=state.copies.cend();++it)
+        if(!state.files.contains(it.value()))orphaned.insert(it.key());
+    catalog_->removeDuplicates(orphaned);
+    state.highlighted.intersect(state.entries());
 }
 void MainWindow::syncSelection() {
     if(selectionModelChanges_||!selection_)return;
@@ -1503,7 +1548,7 @@ void MainWindow::changeSelection(const QItemSelection& selected,const QItemSelec
         entries.insert(index.data(Catalog::EntryRole).toString());
         if(!bulkSelecting_)rememberedImages_.insert(index.data(Catalog::PathRole).toString());
     }
-    if(&entries==&selectedImages_&&!deselected.isEmpty())catalog_->pruneDuplicates(selectedImages_);
+    if(statusFilter_->checkedId()!=1&&!deselected.isEmpty())pruneCollectionCopies();
     updateCounts();showMetadata();
 }
 void MainWindow::updateReorderMode() {
@@ -1513,47 +1558,48 @@ void MainWindow::updateReorderMode() {
     selectedTabButton->setText(reorderMode_?"Reorder":"Selected");
     selectedTabButton->setToolTip(reorder?"Drag files to change their order. Ctrl-click to select multiple files. Click this tab to switch to box selection.":
         selectedTab?"Drag to box-select files. Click to switch to reordering.":
-        reorderMode_?"Open the selection for reordering.":"Show your selection across all views.");
+        reorderMode_?"Open this tab’s selection for reordering.":"Show the selection from this tab.");
     list_->setReorderEnabled(reorder);
     list_->setCardActionsEnabled(selectedTab);
     table_->setReorderEnabled(reorder);
 }
 void MainWindow::reorderSelected(const QSet<QString>& entries,const QString& target,bool after) {
     if(!reorderMode_||statusFilter_->checkedId()!=1||entries.contains(target))return;
-    const auto ordered=proxy_->sortedEntries(selectedImages_);
-    QStringList order;
+    auto& state=collectionSelection();
+    const auto ordered=proxy_->sortedEntries(state.entries());
     QStringList moving, remaining;
     for(const auto& index:ordered) {
         const auto entry=index.data(Catalog::EntryRole).toString();
-        order.append(entry);
         (entries.contains(entry)?moving:remaining).append(entry);
     }
     const auto anchor=remaining.indexOf(target);
     if(moving.isEmpty()||anchor<0)return;
     const auto position=anchor+(after?1:0);
     const auto updated=remaining.first(position)+moving+remaining.sliced(position);
-    if(updated!=order)proxy_->setManualOrder(updated);
+    state.order=updated;proxy_->setManualOrder(updated);
 }
 void MainWindow::addSelectedEntry(const QModelIndex& index) {
     const auto source=index.data(Catalog::PathRole).toString();
     const auto key=index.data(Catalog::EntryRole).toString();
-    if(statusFilter_->checkedId()!=1||!selectedImages_.contains(source))return;
+    auto& state=collectionSelection();
+    if(statusFilter_->checkedId()!=1||!state.files.contains(source))return;
     QStringList order;
-    for(const auto& entry:proxy_->sortedEntries(selectedImages_))order.append(entry.data(Catalog::EntryRole).toString());
+    for(const auto& entry:proxy_->sortedEntries(state.entries()))order.append(entry.data(Catalog::EntryRole).toString());
     const auto position=order.indexOf(key);
     if(position<0)return;
     const auto duplicate=catalog_->addDuplicate(source);
     if(duplicate.isEmpty())return;
     list_->setCardDelay(duplicate,list_->cardDelay(key));
     order.insert(position+1,duplicate);
-    proxy_->setManualOrder(order);
-    syncSelection();
+    state.copies.insert(duplicate,source);
+    state.order=order;updateFilter();
 }
 void MainWindow::removeSelectedEntries(QSet<QString> entries) {
     if(entries.isEmpty())return;
-    selectedTabImages_.subtract(entries);
+    auto& state=collectionSelection();
+    state.highlighted.subtract(entries);
     if(catalog_->rowCount()==catalog_->fileCount()) {
-        selectedImages_.subtract(entries);
+        state.files.subtract(entries);
         updateFilter();showMetadata();
         return;
     }
@@ -1562,7 +1608,7 @@ void MainWindow::removeSelectedEntries(QSet<QString> entries) {
     QStringList order;
     QSet<QString> removed=entries;
     QSet<QString> promoted;
-    for(const auto& index:proxy_->sortedEntries(selectedImages_)) {
+    for(const auto& index:proxy_->sortedEntries(collectionSelection().entries())) {
         const auto entry=index.data(Catalog::EntryRole).toString();
         if(entries.contains(entry))continue;
         const auto path=index.data(Catalog::PathRole).toString();
@@ -1570,13 +1616,13 @@ void MainWindow::removeSelectedEntries(QSet<QString> entries) {
             promoted.insert(path);
             removed.insert(entry);
             list_->setCardDelay(path,list_->cardDelay(entry));
-            if(selectedTabImages_.remove(entry))selectedTabImages_.insert(path);
+            if(state.highlighted.remove(entry))state.highlighted.insert(path);
             order.append(path);
         } else order.append(entry);
     }
-    for(const auto& entry:entries)if(!promoted.contains(entry))selectedImages_.remove(entry);
+    for(const auto& entry:entries)if(!promoted.contains(entry))state.files.remove(entry);
     catalog_->removeDuplicates(removed);
-    if(proxy_->hasManualOrder())proxy_->setManualOrder(order);
+    if(!state.order.isEmpty())state.order=order;
     updateFilter();showMetadata();
 }
 void MainWindow::selectVisible() {
@@ -1585,20 +1631,25 @@ void MainWindow::selectVisible() {
 }
 void MainWindow::clearImageSelection() {
     auto& entries=imageSelection();entries.clear();
-    if(&entries==&selectedImages_)catalog_->pruneDuplicates(selectedImages_);
+    if(statusFilter_->checkedId()!=1)pruneCollectionCopies();
     updateFilter();showMetadata();
 }
 void MainWindow::removeImageSelection() {
     if(statusFilter_->checkedId()==1){
-        removeSelectedEntries(selectedTabImages_);
-    }else catalog_->removePaths(selectedPaths());
+        removeSelectedEntries(imageSelection());
+    }else {
+        const auto paths=selectedPaths();
+        imageSelection().clear();pruneCollectionCopies();
+        catalog_->removeFromCollection(paths,collectionTab()==3);
+        updateFilter();
+    }
 }
-QString MainWindow::browserScrollKey() const {return QString::number(statusFilter_->checkedId())+":"+(statusFilter_->checkedId()==2?QString::number(viewedJob_):QString{})+":"+QString::number(viewMode_->checkedId());}
+QString MainWindow::browserScrollKey() const {return browserPageKey()+":"+QString::number(viewMode_->checkedId());}
 QList<QWidget*> MainWindow::browserControls() const {
     return {sort_,size_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_};
 }
 void MainWindow::switchBrowserState() {
-    const auto key=QString::number(statusFilter_->checkedId())+":"+(statusFilter_->checkedId()==2?QString::number(viewedJob_):QString{});
+    const auto key=browserPageKey();
     if(key==browserTabKey_)return;
     list_->setSmoothScrolling(false);table_->setSmoothScrolling(false);
     saveBrowserScroll();
@@ -1624,7 +1675,7 @@ void MainWindow::switchBrowserState() {
     }
     const int tab=statusFilter_->checkedId();
     const QString filterKey=(tab==0||tab==3||tab==4)?QStringLiteral("all"):
-        QString::number(tab)+":"+(tab==2?QString::number(viewedJob_):QString{});
+        browserPageKey();
     if(filterKey!=filterTabKey_) {
         if(!filterTabKey_.isEmpty()) {
             FilterState previous;
@@ -1723,24 +1774,33 @@ void MainWindow::refreshJobs() {
         if(jobMenu_->actions().value(i)!=action)jobMenu_->insertAction(jobMenu_->actions().value(i),action);
         action->setText(jobText(number));action->setChecked(number==viewedJob_);
     }
-    jobButton_->setText(statusFilter_->checkedId()==2?jobText(viewedJob_):QString("Jobs"));
+    jobButton_->setText(collectionTab()==2?jobText(viewedJob_):QString("Jobs"));
 }
 void MainWindow::showJob(qint64 number) {
     viewedJob_=number;statusFilter_->button(2)->setChecked(true);refreshJobs();saveJobs();updateFilter();
     const QStringList* files=&temporaryJob_.files;for(const auto& job:savedJobs_)if(job.number==number)files=&job.files;
-    const auto current=catalog_->paths();const QSet<QString> present(current.cbegin(),current.cend());QStringList missing;
+    const auto current=catalog_->paths(true);const QSet<QString> present(current.cbegin(),current.cend());QStringList missing;
     for(const auto& path:*files)if(!present.contains(path))missing.append(path);
     if(!missing.isEmpty())catalog_->addPaths(missing,false);
 }
 void MainWindow::clearJobs() {
     if(queue_->busy())return;
-    savedJobs_.clear();temporaryJob_={0,{},{},{},false,{},{}};jobSelections_.clear();viewedJob_=0;nextJob_=1;quickJob_=-1;for(auto& profile:outputProfiles_)profile.lastFolder.clear();
+    if(collectionTab()==2)statusFilter_->button(0)->setChecked(true);
+    savedJobs_.clear();temporaryJob_={0,{},{},{},false,{},{}};
+    QSet<QString> copies;
+    for(auto it=collectionSelections_.begin();it!=collectionSelections_.end();) {
+        if(it.key().startsWith("2:")) {
+            for(const auto& key:it->copies.keys())copies.insert(key);
+            it=collectionSelections_.erase(it);
+        }else ++it;
+    }
+    catalog_->removeDuplicates(copies);
+    viewedJob_=0;nextJob_=1;quickJob_=-1;for(auto& profile:outputProfiles_)profile.lastFolder.clear();
     jobHistoryLoaded_=true;jobHistoryDirty_=true;jobMenu_->clear();
-    if(statusFilter_->checkedId()==2)statusFilter_->button(0)->setChecked(true);
     refreshJobs();saveJobs();updateFilter();
-    for(auto it=scrollPositions_.begin();it!=scrollPositions_.end();)if(it.key().startsWith("2:"))it=scrollPositions_.erase(it);else ++it;
-    for(auto it=browserStates_.begin();it!=browserStates_.end();)if(it.key().startsWith("2:"))it=browserStates_.erase(it);else ++it;
-    for(auto it=filterStates_.begin();it!=filterStates_.end();)if(it.key().startsWith("2:"))it=filterStates_.erase(it);else ++it;
+    for(auto it=scrollPositions_.begin();it!=scrollPositions_.end();)if(it.key().startsWith("2:")||it.key().startsWith("1:2:"))it=scrollPositions_.erase(it);else ++it;
+    for(auto it=browserStates_.begin();it!=browserStates_.end();)if(it.key().startsWith("2:")||it.key().startsWith("1:2:"))it=browserStates_.erase(it);else ++it;
+    for(auto it=filterStates_.begin();it!=filterStates_.end();)if(it.key().startsWith("2:")||it.key().startsWith("1:2:"))it=filterStates_.erase(it);else ++it;
 }
 bool MainWindow::isDraftJob(qint64 number) const {
     const SavedJob* saved=&temporaryJob_;for(const auto& job:savedJobs_)if(job.number==number)saved=&job;
@@ -1791,10 +1851,13 @@ void MainWindow::updateJobOutput(qint64 batch,const QString& input,const QString
 void MainWindow::clearCurrentTab() {
     const int tab=statusFilter_->checkedId();
     if(tab==2)return;
-    if(tab==1){selectedImages_.clear();selectedTabImages_.clear();catalog_->pruneDuplicates(selectedImages_);updateFilter();showMetadata();return;}
-    if(tab==5){rememberedImages_.clear();updateFilter();return;}
+    if(tab==1){collectionSelection().files.clear();pruneCollectionCopies();updateFilter();showMetadata();return;}
+    if(tab==5){rememberedImages_.clear();imageSelection().clear();pruneCollectionCopies();updateFilter();return;}
     QStringList paths;for(int row=0;row<proxy_->rowCount();++row)paths.append(proxy_->index(row,0).data(Catalog::PathRole).toString());
-    if(tab==0&&catalog_->scanning())catalog_->clear();else catalog_->removePaths(paths);
+    for(const auto& path:paths)imageSelection().remove(path);
+    pruneCollectionCopies();
+    if(tab==0&&catalog_->scanning()){imageSelection().clear();pruneCollectionCopies();catalog_->clearLibrary();}
+    else catalog_->removeFromCollection(paths,tab==3);
     updateFilter();
 }
 OutputLayout MainWindow::outputLayout(qint64 batch,bool quick) const {
@@ -1810,7 +1873,7 @@ OutputLayout MainWindow::outputLayout(qint64 batch,bool quick) const {
 }
 void MainWindow::openOutputFolder() {
     QString path;
-    if(statusFilter_->checkedId()==2){if(viewedJob_==0)path=temporaryJob_.folder;else for(const auto& job:savedJobs_)if(job.number==viewedJob_)path=job.folder;}
+    if(collectionTab()==2){if(viewedJob_==0)path=temporaryJob_.folder;else for(const auto& job:savedJobs_)if(job.number==viewedJob_)path=job.folder;}
     else path=outputProfiles_[videoQueueProfile_].lastFolder;
     if(path.isEmpty()){
         auto paths=selectedPaths();if(paths.isEmpty()&&proxy_->rowCount())paths.append(proxy_->index(0,0).data(Catalog::PathRole).toString());
@@ -1895,7 +1958,7 @@ void MainWindow::importVideoFrame(const QString& source) {
         return outputFolder(source,output,Target::png_hdr,layout);
     },[this](const QString& path,bool convert,bool hdr)->QString {
         if(statusFilter_->checkedId()!=0){statusFilter_->button(0)->setChecked(true);updateFilter();}
-        selectedImages_={path};
+        collectionSelections_["0:"].files={path};
         rememberedImages_.insert(path);
         catalog_->addGeneratedImage(path);
         syncSelection();
@@ -1913,24 +1976,36 @@ void MainWindow::importVideoFrame(const QString& source) {
 
 void MainWindow::updateVideoTab() {
     auto* tab=statusFilter_->button(VideoTab);
-    const bool hasVideos=!catalog_->videoPaths().isEmpty();
-    if(!hasVideos&&tab->isChecked())statusFilter_->button(0)->setChecked(true);
+    const auto& videos=catalog_->videoPaths();
+    const bool hasVideos=std::any_of(videos.cbegin(),videos.cend(),[this](const QString& path){return catalog_->isLibraryFile(path);});
+    if(!hasVideos&&collectionTab()==VideoTab){statusFilter_->button(0)->setChecked(true);updateFilter();}
     tab->setVisible(hasVideos);
 }
 
 void MainWindow::updateFilter() {
+    const int tab=statusFilter_->checkedId();
+    if(tab!=1)selectionCollectionTab_=tab;
+    const bool selected=tab==1;
+    const int collection=collectionTab();
+    for(auto* button:statusFilter_->buttons()) {
+        const bool linked=selected&&statusFilter_->id(button)==collection;
+        if(button->property("linkedSelection").toBool()==linked)continue;
+        button->setProperty("linkedSelection",linked);
+        button->style()->unpolish(button);button->style()->polish(button);button->update();
+    }
     switchBrowserState();
     updateReorderMode();
-    if(selectedImages_.isEmpty())proxy_->setManualOrder({});
-    for(auto it=selectedTabImages_.begin();it!=selectedTabImages_.end();)
-        if(!Catalog::isDuplicateEntry(*it)&&!selectedImages_.contains(*it))it=selectedTabImages_.erase(it);else ++it;
-    jobButton_->setText(statusFilter_->checkedId()==2?jobText(viewedJob_):QString("Jobs"));
+    jobButton_->setText(collection==2?jobText(viewedJob_):QString("Jobs"));
     const auto key=browserScrollKey();const bool changed=key!=scrollKey_;if(changed)saveBrowserScroll();
-    Filter f;const int tab=statusFilter_->checkedId();f.status=(tab==3||tab==4)?tab:0;
-    f.videosOnly=tab==VideoTab;
-    f.restrictPaths=tab==1||tab==2||tab==5;
-    if(tab==1){f.paths=selectedImages_;f.manualOrder=true;}
-    else if(tab==5)f.paths=rememberedImages_;
+    Filter f;f.status=collection==4?4:0;
+    f.videosOnly=collection==VideoTab;
+    f.artifactsOnly=collection==3;
+    f.libraryOnly=collection==0||collection==4||collection==VideoTab;
+    f.restrictPaths=selected||collection==2||collection==5;
+    if(selected){
+        const auto& state=collectionSelection();
+        f.paths=state.entries();f.manualOrder=true;
+    }else if(tab==5)f.paths=rememberedImages_;
     else if(tab==2){const QStringList* files=&temporaryJob_.files;for(const auto& job:savedJobs_)if(job.number==viewedJob_)files=&job.files;f.paths=QSet<QString>(files->cbegin(),files->cend());}
     f.search=appliedSearch_;f.text=instant_->text();f.filenameOnly=true;f.today=today_->isChecked();
     if(metadataFilters_->isChecked()) {
@@ -1940,7 +2015,9 @@ void MainWindow::updateFilter() {
     }
     const bool dates=metadataFilters_->isChecked()&&dateEnabled_->isChecked()&&!f.today;
     dateEnabled_->setEnabled(!f.today);dateFrom_->setEnabled(dates);dateTo_->setEnabled(dates);
-    const bool wasSyncing=syncingSelection_;syncingSelection_=true;proxy_->setFilter(f);
+    const bool wasSyncing=syncingSelection_;syncingSelection_=true;
+    proxy_->setFilter(f);
+    proxy_->setManualOrder(selected?collectionSelection().order:QStringList{});
     syncSelection();syncingSelection_=wasSyncing;updateBackgroundMetadata();updateCounts();
     if(changed){scrollKey_=key;scrollView_=qobject_cast<QAbstractItemView*>(views_->currentWidget());restoreBrowserScroll();}
 }
@@ -2030,7 +2107,7 @@ void MainWindow::updateCounts() {
     progress_->setFormat(progressCounts+(processingNotes.isEmpty()?QString{}:" ("+processingNotes.join(", ")+")"));
     const int selected=imageSelection().size();const bool busy=queue_->busy()||bool(routingToken_)||(updater_&&updater_->installing()),hasTargets=video||animation||!selectedTargets().isEmpty();
     if(auto* button=findChild<QPushButton*>("updateApplication"))button->setEnabled(!busy&&!updater_->busy());
-    counts_->setText(QString("%1 visible / %2 files\n%3 selected%4").arg(proxy_->rowCount()).arg(catalog_->fileCount()).arg(selected).arg(libraryMessage_.isEmpty()?QString{}:" · "+libraryMessage_));counts_->setToolTip(counts_->text());
+    counts_->setText(QString("%1 visible / %2 files\n%3 selected%4").arg(proxy_->rowCount()).arg(collectionTab()==3?catalog_->artifactCount():catalog_->libraryCount()).arg(selected).arg(libraryMessage_.isEmpty()?QString{}:" · "+libraryMessage_));counts_->setToolTip(counts_->text());
     auto stateStyle=[](QPushButton* button,const char* name,bool value){if(button->property(name).isValid()&&button->property(name).toBool()==value)return;button->setProperty(name,value);button->style()->unpolish(button);button->style()->polish(button);button->update();};
     stateStyle(selected_,"noSelection",selected==0);stateStyle(cancel_,"running",queue_->busy()||bool(routingToken_));
     progressStop_->setVisible(queue_->busy()||bool(routingToken_));
@@ -2047,13 +2124,13 @@ void MainWindow::updateCounts() {
     const int visibleImages=proxy_->imageCount();
     const auto canConvert=[&](int count){
         return !routingToken_&&count>0&&hasTargets&&!(updater_&&updater_->installing())
-            &&(!queue_->busy()||statusFilter_->checkedId()==2||count<quickJobLimit);
+            &&(!queue_->busy()||collectionTab()==2||count<quickJobLimit);
     };
     selected_->setEnabled(animation?canConvert(selected):video?canConvert(selectedVideos):statusFilter_->checkedId()!=VideoTab&&canConvert(selectedImages));
     visible_->setEnabled(!imageOnlyVideoSelection&&canConvert(animation?proxy_->rowCount():video?proxy_->rowCount()-visibleImages:visibleImages));
-    cancel_->setEnabled(queue_->busy()||bool(routingToken_));remove_->setEnabled(selected>0&&(statusFilter_->checkedId()==1||!busy));cancelJob_->setVisible(statusFilter_->checkedId()==2);cancelJob_->setEnabled(statusFilter_->checkedId()==2&&(queue_->hasPendingBatch(viewedJob_)||queue_->hasRunningMedia(viewedJob_)));
+    cancel_->setEnabled(queue_->busy()||bool(routingToken_));remove_->setEnabled(selected>0&&(statusFilter_->checkedId()==1||!busy));cancelJob_->setVisible(collectionTab()==2);cancelJob_->setEnabled(collectionTab()==2&&(queue_->hasPendingBatch(viewedJob_)||queue_->hasRunningMedia(viewedJob_)));
     clear_->setToolTip("Clear the current tab");
-    clear_->setEnabled(statusFilter_->checkedId()==2?false:statusFilter_->checkedId()==1?!selectedImages_.isEmpty():statusFilter_->checkedId()==5?!rememberedImages_.isEmpty():!busy&&(proxy_->rowCount()>0||catalog_->scanning()));
+    clear_->setEnabled(statusFilter_->checkedId()==2?false:statusFilter_->checkedId()==1?!collectionSelection().files.isEmpty():statusFilter_->checkedId()==5?!rememberedImages_.isEmpty():!busy&&(proxy_->rowCount()>0||catalog_->scanning()));
     running_->setEnabled(queue_->busy());clearJobs_->setEnabled(!busy);workers_->setEnabled(!busy);
 }
 void MainWindow::updateDetailColumns() {
@@ -2090,7 +2167,7 @@ void MainWindow::convertFiles(bool selected) {
     };
     if(!animation&&selected)paths=selectedPaths();
     else if(animation&&selected&&proxy_->filter().manualOrder) {
-        for(const auto& index:proxy_->sortedEntries(selectedImages_))
+        for(const auto& index:proxy_->sortedEntries(collectionSelection().entries()))
             if(imageSelection().contains(index.data(Catalog::EntryRole).toString()))
                 appendAnimation(index);
     }
@@ -2104,7 +2181,7 @@ void MainWindow::convertFiles(bool selected) {
                 else paths<<path;
             }
         }
-        if(!hidden.isEmpty())for(const auto& path:catalog_->paths())if(hidden.contains(path)) {
+        if(!hidden.isEmpty())for(const auto& path:catalog_->paths(true))if(hidden.contains(path)) {
             paths<<path;
             if(animation)delays.append(list_->cardDelay(path));
         }
@@ -2113,7 +2190,7 @@ void MainWindow::convertFiles(bool selected) {
         if(!selected&&proxy_->filter().manualOrder&&catalog_->rowCount()>catalog_->fileCount())paths.removeDuplicates();
         paths.erase(std::remove_if(paths.begin(),paths.end(),[video](const QString& path){return supportedVideoFile(path)!=video;}),paths.end());
     }
-    const bool reuse=statusFilter_->checkedId()==2;
+    const bool reuse=collectionTab()==2;
     const bool quick=!paths.isEmpty()&&paths.size()<quickJobLimit&&!reuse;
     if(animation)convertAnimationFiles(std::move(paths),std::move(delays),reuse,quick);
     else if(video)convertVideos(paths,reuse,quick);
@@ -2146,9 +2223,11 @@ bool MainWindow::convertPaths(const QStringList& paths,const QVector<Target>& ta
         const int parallelJobs=outputProfiles_[0].parallelJobs;
         if(directory.isEmpty()&&!sourceFolder_->isChecked())throw std::invalid_argument("Choose an output folder");
         const bool acceptSdr=acceptSdr_->isChecked();
+        const bool acceptGif=acceptGif_->isChecked();
         const bool full=reconstruction_->currentIndex()==int(GainMapReconstruction::full_image);
         const bool needsHdr=std::any_of(targets.cbegin(),targets.cend(),isHdrTarget);
         const auto route=[=](Target target,const SourceRouting& source)->std::optional<Target> {
+            if(!acceptGif&&source.animated)return {};
             if(!isHdrTarget(target))return target;
             if(source.gainmap&&!full)return sdrEquivalent(target);
             if(exactTargets||source.hdr||!source.error.isEmpty())return target;
@@ -2163,13 +2242,18 @@ bool MainWindow::convertPaths(const QStringList& paths,const QVector<Target>& ta
         for(int row=0;row<catalog_->fileCount();++row) {
             const auto& record=catalog_->record(row);
             if(record.raw)layout.raw_inputs.insert(record.path);
-            if(needsHdr&&!routing&&record.inspected&&!record.transfer.isEmpty())
-                prepared->insert(record.path,{record.raw||record.format=="JXR"||record.hdr||record.transfer=="Linear",record.gainmap,{}});
+            if((needsHdr||!acceptGif)&&!routing&&record.inspected&&!record.transfer.isEmpty())
+                prepared->insert(record.path,{record.raw||record.format=="JXR"||record.hdr||record.transfer=="Linear",record.gainmap,{},record.animated});
         }
         QStringList missing;
-        if(needsHdr)for(const auto& path:paths)if(!prepared->contains(path)) {
-            if(needsHdrInspection(path))missing.append(path);
-            else prepared->insert(path,{hdrInput(path),false,{}});
+        if(needsHdr||!acceptGif)for(const auto& path:paths) {
+            const auto extension=QFileInfo(path).suffix().toLower();
+            if(!acceptGif&&(extension=="gif"||extension=="apng"||extension=="awebp"||extension=="heics"||extension=="heifs")){
+                prepared->insert(path,{false,false,{},true});
+            }else if(!prepared->contains(path)) {
+                if((needsHdr&&needsHdrInspection(path))||(!acceptGif&&mayBeAnimatedImage(path)))missing.append(path);
+                else prepared->insert(path,{needsHdr&&hdrInput(path),false,{}});
+            }
         }
         QMap<Target,Options> options;
         for(auto target:targets) {
@@ -2192,7 +2276,8 @@ bool MainWindow::convertPaths(const QStringList& paths,const QVector<Target>& ta
             QVector<Job> jobs;
             for(auto it=groups.cbegin();it!=groups.cend();++it)
                 jobs+=makeJobs(it.value(),directory,options.value(it.key()),layout);
-            if(jobs.isEmpty())throw std::invalid_argument("No inputs match the selected targets. Enable Accept SDR formats to include SDR sources with SDR output equivalents.");
+            if(jobs.isEmpty()&&std::none_of(paths.cbegin(),paths.cend(),[&](const QString& path){return !acceptGif&&prepared->value(path).animated;}))
+                throw std::invalid_argument("No inputs match the selected targets. Enable Accept SDR formats to include SDR sources with SDR output equivalents.");
             for(auto& job:jobs) {
                 if(inputs.contains(QFileInfo(job.output).absoluteFilePath().toCaseFolded()))
                     throw std::invalid_argument("Output would replace an input file");
@@ -2201,7 +2286,11 @@ bool MainWindow::convertPaths(const QStringList& paths,const QVector<Target>& ta
             }
             return jobs;
         };
-        if(missing.isEmpty())return startConversion(makeRoutedJobs({}),batch,priority,append,reuseJob,reuseQuick,quick,directory,parallelJobs);
+        if(missing.isEmpty()) {
+            auto jobs=makeRoutedJobs({});
+            if(jobs.isEmpty()){showLibraryMessage("No inputs match with Accept GIF formats turned off.",5000);return false;}
+            return startConversion(std::move(jobs),batch,priority,append,reuseJob,reuseQuick,quick,directory,parallelJobs);
+        }
 
         const bool skipMode=!layout.rename_conflicts&&!options.cbegin().value().overwrite;
         auto token=std::make_shared<std::atomic_bool>(true);routingToken_=token;
@@ -2268,6 +2357,7 @@ bool MainWindow::convertPaths(const QStringList& paths,const QVector<Target>& ta
 #else
                         const auto source=inspect(std::filesystem::u8path(path.toUtf8().constData()),[token]{return !token->load();});
 #endif
+                        info.animated=source.animated;
                         if(source.animated)conflicts.remove(path);
                         if(!conflicts.contains(path)) {
                             info.hdr=source.raw||source.format=="JXR"||source.hdr||source.transfer=="Linear";
@@ -2287,7 +2377,10 @@ bool MainWindow::convertPaths(const QStringList& paths,const QVector<Target>& ta
                 routingToken_.reset();
                 try {
                     if(!error.isEmpty())throw std::runtime_error(error.toStdString());
-                    startConversion(std::move(jobs),batch,priority,append,reuseJob,reuseQuick,quick,directory,parallelJobs);
+                    if(jobs.isEmpty()) {
+                        queueState_->setText("Ready");
+                        showLibraryMessage("No inputs match with Accept GIF formats turned off.",5000);
+                    }else startConversion(std::move(jobs),batch,priority,append,reuseJob,reuseQuick,quick,directory,parallelJobs);
                 }catch(const std::exception& e){reportError("Cannot start conversion: "+QString::fromUtf8(e.what()),paths);}
                 updateCounts();
             },Qt::QueuedConnection);

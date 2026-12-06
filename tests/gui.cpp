@@ -710,7 +710,7 @@ private slots:
         window.findChild<QPushButton*>("statusRemember")->click();QVERIFY(instant->text().isEmpty());
         instant->setText("remember-only");
         window.findChild<QPushButton*>("statusAll")->click();QCOMPARE(instant->text(),QString("app"));QVERIFY(filters->isChecked());
-        window.findChild<QPushButton*>("statusFinished")->click();QCOMPARE(instant->text(),QString("app"));QCOMPARE(window.filterModel()->rowCount(),1);
+        window.findChild<QPushButton*>("statusFinished")->click();QCOMPARE(instant->text(),QString("app"));QCOMPARE(window.filterModel()->rowCount(),0);
         window.findChild<QPushButton*>("statusFailed")->click();QCOMPARE(instant->text(),QString("app"));QCOMPARE(window.filterModel()->rowCount(),0);
         instant->setText("ber");window.findChild<QPushButton*>("statusAll")->click();QCOMPARE(instant->text(),QString("ber"));
         window.findChild<QPushButton*>("statusSelected")->click();QCOMPARE(instant->text(),QString("berry"));QVERIFY(!filters->isChecked());
@@ -1125,49 +1125,60 @@ private slots:
         window.catalog()->setStatus(b,"Done");window.catalog()->setStatus(c,"Failed","failure");
         QCOMPARE(window.catalog()->index(2,Catalog::Status).data().toString(),QString("Failed · failure"));
         QCOMPARE(window.catalog()->record(2).status,QString("Failed"));
-        footer->findChild<QPushButton*>("statusFinished")->click();QCOMPARE(window.filterModel()->rowCount(),1);
-        window.catalog()->setStatus(b,"Skipped");QCOMPARE(window.filterModel()->rowCount(),1);
+        footer->findChild<QPushButton*>("statusFinished")->click();QCOMPARE(window.filterModel()->rowCount(),0);
+        window.catalog()->setStatus(b,"Skipped");QCOMPARE(window.filterModel()->rowCount(),0);
         footer->findChild<QPushButton*>("statusFailed")->click();QCOMPARE(window.filterModel()->rowCount(),1);QCOMPARE(window.filterModel()->index(0,0).data(Catalog::PathRole).toString(),c);
         footer->findChild<QPushButton*>("statusAll")->click();QCOMPARE(window.filterModel()->rowCount(),3);
         QVERIFY(footer->findChild<QWidget*>("collectionSeparator"));QVERIFY(footer->findChild<QWidget*>("selectionSeparator"));
         footer->findChild<QPushButton*>("clearLibrary")->click();QCOMPARE(window.catalog()->rowCount(),0);
     }
     void selectionAcrossLibraryTabs() {
-        appSettings().clear();MainWindow window;window.show();
-        const auto a=makeImage(root("tab-selection"),"a.jpg",32,24,100),b=makeImage(root("tab-selection"),"b.jpg",32,24,100),c=makeImage(root("tab-selection"),"c.jpg",32,24,100);
-        window.addPaths({a,b,c});QTRY_COMPARE(window.catalog()->rowCount(),3);
-        auto* view=window.findChild<FileListView*>();auto* model=window.filterModel();auto* selection=view->selectionModel();
-        selection->select(model->index(0,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        selection->select(model->index(1,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        window.catalog()->setStatus(b,"Done");window.catalog()->setStatus(c,"Failed");
-        auto tab=[&](const char* name){if(QString::fromLatin1(name)=="statusJob")chooseJob(window,0);else window.findChild<QAbstractButton*>(name)->click();};
-        tab("statusFinished");QCOMPARE(model->rowCount(),1);QCOMPARE(selection->selectedRows().size(),1);
-        QVERIFY(window.findChild<QLabel*>("catalogCounts")->text().contains("2 selected"));
-        tab("statusAll");QCOMPARE(selection->selectedRows().size(),2);
-        tab("statusSelected");QCOMPARE(model->rowCount(),2);QCOMPARE(view->selectionMode(),QAbstractItemView::ExtendedSelection);QVERIFY(selection->selectedRows().isEmpty());
-        QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::ControlModifier,view->visualRect(model->index(0,0)).center());QCOMPARE(model->rowCount(),2);QCOMPARE(selection->selectedRows().size(),1);
-        tab("statusAll");QCOMPARE(selection->selectedRows().size(),2);
-        tab("statusSelected");QCOMPARE(selection->selectedRows().size(),1);
-        tab("statusRemember");QCOMPARE(model->rowCount(),2);QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::NoModifier,view->visualRect(model->index(1,0)).center());
-        tab("statusSelected");QCOMPARE(model->rowCount(),1);
-        tab("statusAll");selection->select(model->index(0,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        tab("statusJob");QCOMPARE(model->rowCount(),0);tab("statusSelected");QCOMPARE(model->rowCount(),2);
-        tab("statusAll");auto* instant=window.findChild<QLineEdit*>("instantFilter");instant->setText("c.jpg");QCOMPARE(model->rowCount(),1);instant->clear();QCOMPARE(selection->selectedRows().size(),2);
-        // Automatic status-driven row removal must not deselect hidden images.
-        tab("statusFinished");window.catalog()->setStatus(b,"Failed");QCOMPARE(model->rowCount(),0);
-        tab("statusAll");QTRY_COMPARE(selection->selectedRows().size(),2);
-        window.findChild<QButtonGroup*>("viewMode")->button(2)->click();QCOMPARE(window.findChild<FileTableView*>()->selectionModel()->selectedRows().size(),2);
-        tab("statusSelected");window.findChild<QPushButton*>("deselectImages")->click();QCOMPARE(model->rowCount(),2);QVERIFY(selection->selectedRows().isEmpty());
-        // Removing a local highlight changes the global selection, not the library.
-        selection->select(model->index(0,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        auto* remove=window.findChild<QPushButton*>("removeSelected");QCOMPARE(remove->text(),QString("Remove"));remove->click();
-        QCOMPARE(model->rowCount(),1);QCOMPARE(window.catalog()->rowCount(),3);
-        tab("statusAll");QCOMPARE(selection->selectedRows().size(),1);
-        tab("statusSelected");selection->select(model->index(0,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
-        auto* details=window.findChild<FileTableView*>();details->setFocus();QTest::keyClick(details,Qt::Key_Delete);
-        QCOMPARE(model->rowCount(),0);QCOMPARE(window.catalog()->rowCount(),3);
-        tab("statusAll");QVERIFY(selection->selectedRows().isEmpty());
-        tab("statusRemember");QCOMPARE(model->rowCount(),2);
+        appSettings().clear();
+        MainWindow window;window.show();
+        const auto dir=root("tab-selection");
+        const auto a=makeImage(dir,"a.jpg",32,24,100),b=makeImage(dir,"b.jpg",32,24,110);
+        window.addPaths({a,b});QTRY_COMPARE(window.catalog()->libraryCount(),2);
+        auto* model=window.filterModel();
+        auto* selection=window.findChild<FileListView*>()->selectionModel();
+        const auto button=[&](const char* name){return window.findChild<QAbstractButton*>(name);};
+        const auto select=[&](int row){selection->select(model->index(row,0),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);};
+        const auto path=[&]{return model->index(0,0).data(Catalog::PathRole).toString();};
+        auto* selected=button("statusSelected");
+        auto* all=button("statusAll");
+        auto* finished=button("statusFinished");
+        auto* jobs=button("statusJob");
+        select(0);
+        window.findChild<QLineEdit*>("outputDirectory")->setText(root("tab-selection-output"));
+        QSignalSpy completed(window.queue(),&ConversionQueue::batchFinished);
+        button("convertVisible")->click();QTRY_COMPARE(completed.size(),1);
+        QCOMPARE(window.catalog()->libraryCount(),2);
+        QCOMPARE(model->rowCount(),2);
+        selected->click();QCOMPARE(model->rowCount(),1);QCOMPARE(path(),a);
+        QVERIFY(selected->isChecked()&&all->property("linkedSelection").toBool());
+
+        finished->click();QCOMPARE(model->rowCount(),2);QVERIFY(selection->selectedRows().isEmpty());
+        const auto output=path();
+        QVERIFY(output!=a&&output!=b&&QFileInfo::exists(output));
+        select(0);selected->click();QCOMPARE(model->rowCount(),1);QCOMPARE(path(),output);
+        QVERIFY(finished->property("linkedSelection").toBool());
+        QVERIFY(!all->property("linkedSelection").toBool());
+
+        QVERIFY(chooseJob(window,1));QCOMPARE(model->rowCount(),2);
+        select(1);selected->click();QCOMPARE(model->rowCount(),1);QCOMPARE(path(),b);
+        QVERIFY(jobs->property("linkedSelection").toBool());
+        all->click();QCOMPARE(selection->selectedRows().size(),1);
+        QCOMPARE(selection->selectedRows().first().data(Catalog::PathRole).toString(),a);
+        finished->click();QCOMPARE(selection->selectedRows().size(),1);
+        QCOMPARE(selection->selectedRows().first().data(Catalog::PathRole).toString(),output);
+        button("clearLibrary")->click();QCOMPARE(model->rowCount(),0);
+        QVERIFY(QFileInfo::exists(output));
+        all->click();QCOMPARE(model->rowCount(),2);
+
+        appSettings().setValue("controls/loadPreviousJobs",true);
+        MainWindow reopened;
+        QVERIFY(savedJob(reopened,1));
+        reopened.findChild<QPushButton*>("statusFinished")->click();
+        QCOMPARE(reopened.filterModel()->rowCount(),0);
     }
     void selectedFilesCanBeReordered() {
         appSettings().clear();
@@ -1877,6 +1888,41 @@ private slots:
         QVERIFY(webp.open(QIODevice::ReadOnly));
         QCOMPARE(webp.readAll().count("ANMF"),2);
     }
+    void acceptGifFormatsForImageConversion() {
+        appSettings().clear();
+        MainWindow window;
+        const auto dir=root("accept-gif-input");
+        const auto first=makeImage(dir,"first.png",16,16,50);
+        const auto second=makeImage(dir,"second.png",16,16,100);
+        const auto animated=dir+"/animated.png",gif=dir+"/animated.gif";
+        AnimationOutput options;
+        options.format=jxrc::AnimationFormat::png;options.inputs={first,second};
+        QVERIFY(!convertAnimation(std::filesystem::u8path(animated.toUtf8().constData()),{},options,[]{return false;},[](int){}));
+        QFile file(gif);QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto frames=QByteArray::fromHex(
+            "47494638396102000100810000000000ff000000ff000000ff"
+            "21f904050a0000002c00000000010001000002024c0100"
+            "21f9040d0a0000002c0100000001000100000202540100"
+            "21f904050a0000002c00000000010001000002025c01003b");
+        QCOMPARE(file.write(frames),frames.size());
+        file.close();
+        window.addPaths({first,animated,gif});QTRY_COMPARE(window.catalog()->libraryCount(),3);
+        auto* accept=window.findChild<QCheckBox*>("acceptGif");QVERIFY(accept&&accept->isChecked());
+        auto* convert=window.findChild<QPushButton*>("convertVisible");
+        auto* output=window.findChild<QLineEdit*>("outputDirectory");
+        QSignalSpy artifacts(window.queue(),&ConversionQueue::artifactsPublished);
+        QSignalSpy done(window.queue(),&ConversionQueue::batchFinished);
+        output->setText(root("accept-gif-off"));accept->setChecked(false);convert->click();
+        QTRY_COMPARE(done.size(),1);QCOMPARE(artifacts.size(),1);
+        QCOMPARE(window.catalog()->artifactCount(),1);
+
+        accept->setChecked(true);output->setText(root("accept-gif-on"));convert->click();
+        QTRY_COMPARE(done.size(),2);QCOMPARE(artifacts.size(),4);
+        QCOMPARE(window.catalog()->artifactCount(),7);
+        QCOMPARE(window.catalog()->libraryCount(),3);
+        window.findChild<QPushButton*>("statusFinished")->click();
+        QCOMPARE(window.filterModel()->rowCount(),window.catalog()->artifactCount());
+    }
     void animatedImageInputs_data() {
         using namespace jxrc;
         QTest::addColumn<int>("inputFormat");
@@ -2529,7 +2575,7 @@ private slots:
         window.addPaths(files);QTRY_COMPARE(window.catalog()->rowCount(),50);
         window.findChild<QButtonGroup*>("viewMode")->button(1)->click();window.findChild<QSlider*>("thumbnailSize")->setValue(100);
         auto* view=window.findChild<FileListView*>();auto* bar=view->verticalScrollBar();
-        view->selectionModel()->select(QItemSelection(window.filterModel()->index(0,0),window.filterModel()->index(49,0)),QItemSelectionModel::Select|QItemSelectionModel::Rows);for(int row=0;row<25;++row)window.catalog()->setStatus(files[row],"Done");
+        view->selectionModel()->select(QItemSelection(window.filterModel()->index(0,0),window.filterModel()->index(49,0)),QItemSelectionModel::Select|QItemSelectionModel::Rows);window.catalog()->addOutputArtifacts(files.first(25));
         QTRY_VERIFY(bar->maximum()>0);QTest::qWait(20);const int allPosition=bar->maximum()/2;bar->setValue(allPosition);
         window.findChild<QPushButton*>("statusFinished")->click();QTest::qWait(20);QVERIFY(bar->maximum()>0);const int finishedPosition=bar->maximum();bar->setValue(finishedPosition);
         window.findChild<QPushButton*>("statusRemember")->click();QTest::qWait(20);const int rememberedPosition=bar->maximum()/3;bar->setValue(rememberedPosition);
@@ -2653,7 +2699,7 @@ private slots:
             window.findChild<QPushButton*>("statusAll")->click();
             auto* view=window.findChild<FileListView*>();view->selectionModel()->select(window.filterModel()->index(0,0),QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
             window.findChild<QPushButton*>("convertSelected")->click();QTRY_COMPARE(done.count(),2);QVERIFY(savedJob(window,2)->isChecked());QCOMPARE(savedJob(window,2)->text(),QString("#2 job-history (0/1/1/0)"));
-            window.addPaths({c});QTRY_COMPARE(window.catalog()->rowCount(),3);
+            window.addPaths({c});QTRY_COMPARE(window.catalog()->libraryCount(),3);
             auto single=[&](int row){bool chosen=false;QTimer::singleShot(0,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;auto* action=menu->findChild<QAction*>("convertImage");chosen=action&&action->isEnabled();if(chosen){menu->setActiveAction(action);QTest::keyClick(menu,Qt::Key_Return);}else menu->close();});view->customContextMenuRequested(view->visualRect(window.filterModel()->index(row,0)).center());return chosen;};
             QVERIFY(single(2));QTRY_COMPARE(done.count(),3);window.findChild<QPushButton*>("statusAll")->click();QVERIFY(single(1));QTRY_COMPARE(done.count(),4);
             QCOMPARE(menu->actions().size(),3);QVERIFY(savedJob(window,0)->isChecked());
@@ -2803,7 +2849,7 @@ private slots:
             window.findChild<QPushButton*>("statusAll")->click();QCOMPARE(window.findChild<QToolButton*>("statusJob")->text(),QString("Jobs"));
             window.findChild<QLineEdit*>("outputDirectory")->setText(root("job-startup-output"));QSignalSpy done(window.queue(),&ConversionQueue::batchFinished);
             window.findChild<QPushButton*>("convertVisible")->click();QTRY_COMPARE(done.count(),1);QVERIFY(savedJob(window,12));QCOMPARE(appSettings().value("jobs/nextNumber").toLongLong(),13);
-            window.findChild<QAction*>("clearJobs")->trigger();QCOMPARE(window.findChild<QMenu*>("jobMenu")->actions().size(),1);QCOMPARE(window.catalog()->rowCount(),2);QCOMPARE(appSettings().value("jobs/nextNumber").toLongLong(),1);
+            window.findChild<QAction*>("clearJobs")->trigger();QCOMPARE(window.findChild<QMenu*>("jobMenu")->actions().size(),1);QCOMPARE(window.catalog()->libraryCount(),2);QCOMPARE(appSettings().value("jobs/nextNumber").toLongLong(),1);
             QCOMPARE(window.findChild<QToolButton*>("statusJob")->text(),QString("Jobs"));
             window.findChild<QPushButton*>("convertVisible")->click();QTRY_COMPARE(done.count(),2);QVERIFY(savedJob(window,1));QVERIFY(!savedJob(window,12));
             window.findChild<QCheckBox*>("loadPreviousJobs")->setChecked(false);
@@ -2827,7 +2873,7 @@ private slots:
         QTest::mouseClick(view->viewport(),Qt::LeftButton,Qt::ControlModifier,view->visualRect(model->index(0,0)).center());tab("statusSelected");QCOMPARE(model->rowCount(),1);
         window.findChild<QPushButton*>("clearLibrary")->click();QCOMPARE(model->rowCount(),0);QCOMPARE(window.catalog()->rowCount(),3);
         tab("statusRemember");window.findChild<QPushButton*>("clearLibrary")->click();QCOMPARE(model->rowCount(),0);QCOMPARE(window.catalog()->rowCount(),3);
-        window.catalog()->setStatus(b,"Done");window.catalog()->setStatus(c,"Failed");tab("statusFinished");window.findChild<QPushButton*>("clearLibrary")->click();QCOMPARE(window.catalog()->rowCount(),2);
+        window.catalog()->addOutputArtifacts({b});window.catalog()->setStatus(c,"Failed");tab("statusFinished");window.findChild<QPushButton*>("clearLibrary")->click();QCOMPARE(window.catalog()->rowCount(),3);
         tab("statusFailed");QCOMPARE(model->rowCount(),1);QCOMPARE(model->index(0,0).data(Catalog::PathRole).toString(),c);
     }
     void jobFoldersRunningAndSnapshot() {
@@ -2967,7 +3013,7 @@ private slots:
         window.findChild<QPushButton*>("convertVisible")->click();QCOMPARE(window.queue()->total(),3);QVERIFY(savedJob(window,1)->isChecked());QVERIFY(!savedJob(window,1)->text().endsWith("(?)"));QVERIFY(!savedJob(window,2));
         QCOMPARE(savedJobJson(1).value("createdAt"),draft.value("createdAt"));
         auto* cancel=window.findChild<QPushButton*>("cancelJob");QCOMPARE(cancel->text(),QString("Cancel job"));QVERIFY(cancel->isEnabled());cancel->click();
-        QTRY_COMPARE(done.count(),1);QCOMPARE(done[0][0].toInt(),1);QCOMPARE(done[0][2].toInt(),2);QCOMPARE(window.catalog()->rowCount(),3);QCOMPARE(window.filterModel()->rowCount(),3);
+        QTRY_COMPARE(done.count(),1);QCOMPARE(done[0][0].toInt(),1);QCOMPARE(done[0][2].toInt(),2);QCOMPARE(window.catalog()->libraryCount(),3);QCOMPARE(window.filterModel()->rowCount(),3);
     }
     void outputSubfolderRules() {
         appSettings().clear();

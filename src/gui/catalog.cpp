@@ -123,7 +123,7 @@ Record metadataFromBytes(const QString& path,const SourceBuffer& source,const st
         const auto info = sourceInfo?*sourceInfo:inspect_bytes(bytes);
         if(!info.width||!info.height)throw std::runtime_error("Image header information unavailable");
         r.width = info.width; r.height = info.height; r.bits = info.bits;
-        r.format = QString::fromStdString(info.format); r.raw = info.raw; r.gainmap = info.gainmap; r.hdr = info.hdr;
+        r.format = QString::fromStdString(info.format); r.raw = info.raw; r.gainmap = info.gainmap; r.hdr = info.hdr; r.animated = info.animated;
         r.transfer = QString::fromStdString(info.transfer); r.primaries = QString::fromStdString(info.primaries);
     } catch (const std::exception& e) {
         if (r.metadataWarning.isEmpty()) r.metadataWarning = QString::fromUtf8(e.what());
@@ -262,7 +262,11 @@ QVariant Catalog::data(const QModelIndex& index, int role) const {
     case Status:return r.status=="Failed"&&!r.error.trimmed().isEmpty()?r.status+" · "+r.error.simplified():r.status; default:return {};
     }
 }
-QStringList Catalog::paths() const { QStringList out; for(const auto& r:records_)out<<r.path; return out; }
+QStringList Catalog::paths(bool includeOutputOnly) const {
+    QStringList out;
+    for(const auto& record:records_)if(includeOutputOnly||isLibraryFile(record.path))out.append(record.path);
+    return out;
+}
 const Record& Catalog::record(int row) const {
     return records_.at(isDuplicate(row)?find(duplicates_.at(row-fileCount()).path):row);
 }
@@ -287,11 +291,6 @@ void Catalog::removeDuplicates(const QSet<QString>& keys) {
         endRemoveRows();
     }
 }
-void Catalog::pruneDuplicates(const QSet<QString>& selectedFiles) {
-    QSet<QString> removed;
-    for(const auto& duplicate:duplicates_)if(!selectedFiles.contains(duplicate.path))removed.insert(duplicate.key);
-    removeDuplicates(removed);
-}
 void Catalog::notifyDuplicates(int first,int last,const QList<int>& roles) {
     for(int i=0;i<duplicates_.size();++i) {
         const int source=find(duplicates_[i].path);
@@ -310,7 +309,7 @@ int Catalog::find(const QString& path) const {
     return rowsByPath_.value(path,-1);
 }
 void Catalog::addPaths(const QStringList& paths, bool recursive, bool includeVideos) {
-    const auto epoch=epoch_;
+    const auto epoch=scanEpoch_;
     ++scanning_;emit scanStateChanged(true);
     scans_.start([this,paths,recursive,includeVideos,epoch] {
         QVector<Record> batch;
@@ -347,12 +346,34 @@ void Catalog::addPaths(const QStringList& paths, bool recursive, bool includeVid
 void Catalog::addGeneratedImage(const QString& path) {
     insertPaths({fileRecord(path,QFileInfo(path))});
 }
-void Catalog::insertPaths(const QVector<Record>& paths) {
+void Catalog::addOutputArtifacts(const QStringList& paths) {
+    QVector<Record> records;
+    records.reserve(paths.size());
+    for(const auto& path:paths) {
+        const QFileInfo file(path);
+        if(!file.isFile())continue;
+        const auto canonical=file.canonicalFilePath();
+        if(canonical.isEmpty())continue;
+        auto record=fileRecord(canonical,file,supportedVideoFile(path));
+        record.status="Done";
+        records.append(std::move(record));
+    }
+    insertPaths(records,true);
+}
+void Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
     const auto epoch=epoch_;
     QVector<Record> additions;
     for(auto r:paths) {
         if(!epoch->load())break;
-        const auto id=key(r.path);if(id.isEmpty()||known_.contains(id))continue;
+        const auto id=key(r.path);if(id.isEmpty())continue;
+        if(known_.contains(id)){
+            const bool changed=artifacts?!artifacts_.contains(r.path):artifactOnly_.remove(r.path);
+            if(artifacts)artifacts_.insert(r.path);
+            const int row=changed?find(r.path):-1;
+            if(row>=0)emit dataChanged(index(row,0),index(row,ColumnCount-1));
+            continue;
+        }
+        if(artifacts){artifacts_.insert(r.path);artifactOnly_.insert(r.path);}
         known_.insert(id);
         if(r.format=="JPG"||r.format=="JPE")r.format="JPEG";
         r.raw=!r.video&&!QSet<QString>{"EXR","HDR","RADIANCE","RGBE","XYZE","PIC","PFM","HEIC","HEIF","HEICS","HEIFS","HIF","PNG","WEBP","TIF","TIFF","BMP","GIF","JPEG","AVIF","JXL","JXR","WDP","HDP"}.contains(r.format);
@@ -421,11 +442,23 @@ void Catalog::pumpMetadata() {
     });
     metadataTask_->setAutoDelete(false);workers_.start(metadataTask_,0);
 }
+void Catalog::cancelScans() {
+    scanEpoch_->store(false);scanEpoch_=std::make_shared<std::atomic_bool>(true);
+    scans_.clear();scanning_=0;
+}
+void Catalog::clearLibrary() {
+    if(artifacts_.isEmpty()){clear();return;}
+    cancelScans();
+    QStringList library;
+    for(const auto& record:records_)if(isLibraryFile(record.path))library.append(record.path);
+    removeFromCollection(library,false);
+    emit scanStateChanged(false);
+}
 void Catalog::clear() {
     epoch_->store(false);epoch_=std::make_shared<std::atomic_bool>(true);
-    scans_.clear();scanning_=0;metadataQueue_.clear();visibleThumbnails_.clear();cancelMetadata();
+    cancelScans();metadataQueue_.clear();visibleThumbnails_.clear();cancelMetadata();
     for(const auto& path:thumbnailJobs_.keys())cancelThumbnail(path);
-    beginResetModel();records_.clear();duplicates_.clear();rowsByPath_.clear();rowIndexValid_=false;known_.clear();videoPaths_.clear();cache_.clear();endResetModel();
+    beginResetModel();records_.clear();duplicates_.clear();rowsByPath_.clear();rowIndexValid_=false;known_.clear();videoPaths_.clear();artifacts_.clear();artifactOnly_.clear();cache_.clear();endResetModel();
     emit scanStateChanged(false);
 }
 void Catalog::beginThumbnailFrame(const std::function<bool(const QModelIndex&)>& visible) {
@@ -531,7 +564,24 @@ void Catalog::pumpThumbnails() {
         task->setAutoDelete(false);thumbnailTasks_.insert(path,task);workers_.start(task,1);
     }
 }
+void Catalog::removeFromCollection(const QStringList& paths,bool artifacts) {
+    QStringList removed;
+    for(const auto& path:paths) {
+        const int row=find(path);
+        if(row<0)continue;
+        if(artifacts) {
+            artifacts_.remove(path);
+            if(artifactOnly_.contains(path)){removed.append(path);continue;}
+        }else {
+            if(!artifacts_.contains(path)){removed.append(path);continue;}
+            artifactOnly_.insert(path);
+        }
+        emit dataChanged(index(row,0),index(row,ColumnCount-1));
+    }
+    removePaths(removed);
+}
 void Catalog::removePaths(const QStringList& paths) {
+    if(paths.isEmpty())return;
     const QSet<QString> removal(paths.begin(),paths.end());
     if(!records_.isEmpty()&&std::all_of(records_.cbegin(),records_.cend(),[&](const Record& r){return removal.contains(r.path);})) {clear();return;}
     QSet<QString> removedDuplicates;
@@ -541,7 +591,7 @@ void Catalog::removePaths(const QStringList& paths) {
     for(int i=records_.size()-1;i>=0;--i)if(removal.contains(records_[i].path)) {
         const auto path=records_[i].path;
         visibleThumbnails_.removeAll(path);cancelThumbnail(path);
-        beginRemoveRows({},i,i);videoPaths_.remove(path);records_.removeAt(i);rowIndexValid_=false;known_.remove(key(path));cache_.remove(path);endRemoveRows();
+        beginRemoveRows({},i,i);videoPaths_.remove(path);artifacts_.remove(path);artifactOnly_.remove(path);records_.removeAt(i);rowIndexValid_=false;known_.remove(key(path));cache_.remove(path);endRemoveRows();
     }
     pumpMetadata();
 }
@@ -603,7 +653,7 @@ QModelIndexList CatalogFilter::sortedEntries(const QSet<QString>& paths) const {
     QList<QModelIndex> indexes;
     indexes.reserve(paths.size());
     for(int row=0;row<catalog->rowCount();++row)
-        if(paths.contains(catalog->record(row).path))indexes.append(catalog->index(row,sortColumn()));
+        if(paths.contains(catalog->entryKey(row)))indexes.append(catalog->index(row,sortColumn()));
     std::sort(indexes.begin(),indexes.end(),[this](const QModelIndex& lhs,const QModelIndex& rhs){
         return sortOrder()==Qt::AscendingOrder?lessThan(lhs,rhs):lessThan(rhs,lhs);
     });
@@ -611,9 +661,11 @@ QModelIndexList CatalogFilter::sortedEntries(const QSet<QString>& paths) const {
 }
 void CatalogFilter::setManualOrder(const QStringList& paths) {
     if(manualPositions_.isEmpty()&&paths.isEmpty())return;
-    manualPositions_.clear();
-    manualPositions_.reserve(paths.size());
-    for(int position=0;position<paths.size();++position)manualPositions_.insert(paths.at(position),position);
+    QHash<QString,int> positions;
+    positions.reserve(paths.size());
+    for(int position=0;position<paths.size();++position)positions.insert(paths.at(position),position);
+    if(positions==manualPositions_)return;
+    manualPositions_=std::move(positions);
     if(filter_.manualOrder)invalidate();
 }
 QString catalogFieldKey(int column) {
@@ -625,8 +677,9 @@ bool CatalogFilter::filterAcceptsRow(int row,const QModelIndex&) const {
     if(!f.manualOrder&&catalog->isDuplicate(row))return false;
     const auto& r=catalog->record(row);
     if(f.videosOnly&&!r.video)return false;
-    if(f.restrictPaths&&!f.paths.contains(r.path))return false;
-    if(f.status==3&&!r.status.startsWith("Done")&&r.status!="Skipped")return false;
+    if(f.artifactsOnly&&!catalog->isOutputArtifact(r.path))return false;
+    if(f.libraryOnly&&!catalog->isLibraryFile(r.path))return false;
+    if(f.restrictPaths&&!f.paths.contains(f.manualOrder?catalog->entryKey(row):r.path))return false;
     if(f.status==4&&r.status!="Failed")return false;
     if(f.filenameOnly) {
         auto keyword=QStringView(f.text).trimmed();

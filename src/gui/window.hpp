@@ -90,6 +90,18 @@ private:
     void applySearch();
     void resetFilters();
     void syncSelection();
+    struct CollectionSelection {
+        QSet<QString> files, highlighted;
+        QHash<QString,QString> copies;
+        QStringList order;
+        QSet<QString> entries() const;
+    };
+    int collectionTab() const;
+    QString collectionKey(int tab) const;
+    QString browserPageKey() const;
+    CollectionSelection& collectionSelection();
+    const CollectionSelection& collectionSelection() const;
+    void pruneCollectionCopies();
     QSet<QString>& imageSelection();
     const QSet<QString>& imageSelection() const;
     void changeSelection(const QItemSelection&, const QItemSelection&);
@@ -136,7 +148,7 @@ private:
     void showMetadata();
     void updateDetailColumns();
     void convertFiles(bool selected);
-    struct SourceRouting { bool hdr = false, gainmap = false; QString error; };
+    struct SourceRouting { bool hdr = false, gainmap = false; QString error; bool animated = false; };
     using Routing = QHash<QString, SourceRouting>;
     bool convertPaths(const QStringList&, const QVector<Target>&, bool exactTargets = false, bool priority = false, bool append = false, bool reuseJob = false, bool quick = false, std::shared_ptr<const Routing> routing = {});
     bool startConversion(QVector<Job>, qint64 batch, bool priority, bool append, bool reuseJob, bool reuseQuick, bool quick, const QString& directory, int parallelJobs);
@@ -183,7 +195,7 @@ private:
     QSpinBox *minImageEdge_, *quality_, *maxEdge_, *kelvin_, *nits_, *workers_;
     QDoubleSpinBox *megapixels_, *distance_, *exposure_, *rawExposure_, *highlight_, *shoulder_, *shadows_, *midtones_, *highlights_;
     QDateEdit *dateFrom_, *dateTo_;
-    QCheckBox *autoAspect_, *portraitAspect_, *smoothScrolling_, *loadFolder_, *loadFiles_, *loadJobs_, *loadFilters_, *acceptSdr_, *metadataFilters_, *today_, *wheelChanges_, *checkUpdates_, *dateEnabled_, *recursive_, *downsize_, *exif_, *transcode_, *formatFolders_, *convertedFolder_, *parentFolders_, *flattenFolders_, *dateFolders_, *jobFolders_, *jumpToJob_, *sourceFolder_, *renameConflicts_, *preserveOriginalDate_, *overwrite_, *convertGamut_, *srgbClamp_, *bt2020_, *cameraLook_, *linearHdr_, *disableRawBoost_, *rawAutoExposure_, *rawProtectHighlights_, *autoBitDepth_;
+    QCheckBox *autoAspect_, *portraitAspect_, *smoothScrolling_, *loadFolder_, *loadFiles_, *loadJobs_, *loadFilters_, *acceptSdr_, *acceptGif_, *metadataFilters_, *today_, *wheelChanges_, *checkUpdates_, *dateEnabled_, *recursive_, *downsize_, *exif_, *transcode_, *formatFolders_, *convertedFolder_, *parentFolders_, *flattenFolders_, *dateFolders_, *jobFolders_, *jumpToJob_, *sourceFolder_, *renameConflicts_, *preserveOriginalDate_, *overwrite_, *convertGamut_, *srgbClamp_, *bt2020_, *cameraLook_, *linearHdr_, *disableRawBoost_, *rawAutoExposure_, *rawProtectHighlights_, *autoBitDepth_;
     QCheckBox* includeVideos_;
     QGroupBox *custom_, *processing_, *raw_;
     QWidget *rawCustom_, *boostTarget_, *queuePanel_;
@@ -216,8 +228,9 @@ private:
     };
     OutputQueueProfile outputProfiles_[2];
     bool videoQueueProfile_ = false;
-    QSet<QString> loggedWarnings_, selectedImages_, selectedTabImages_, rememberedImages_;
-    QHash<qint64,QSet<QString>> jobSelections_;
+    QSet<QString> loggedWarnings_, rememberedImages_;
+    QHash<QString,CollectionSelection> collectionSelections_;
+    int selectionCollectionTab_ = 0;
     struct OutputProgress {QString input, state;};
     struct SavedJob { qint64 number; QStringList files; QHash<QString,OutputProgress> outputs; QString folder; bool quick = false; QString name; QDateTime createdAt; };
     QVector<SavedJob> savedJobs_;

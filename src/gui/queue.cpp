@@ -372,7 +372,7 @@ void ConversionQueue::pump() {
         std::shared_ptr<QDateTime> original;
         if(job.preserve_original_date){auto& stored=originalDates_[job.input];if(!stored)stored=std::make_shared<QDateTime>();original=stored;}
         pool_.start([this,job,session,original,mediaCancelled] {
-            QString error,actualOutput;bool skipped=false,cancelled=false;
+            QString error;QStringList artifacts;bool skipped=false,cancelled=false;
             try {
                 if(!job.preparation_error.isEmpty())throw std::runtime_error(job.preparation_error.toStdString());
                 if(!QDir().mkpath(QFileInfo(job.output).absolutePath()))throw std::runtime_error("Cannot create output folder");
@@ -384,25 +384,26 @@ void ConversionQueue::pump() {
                     };
                     if(job.animation)skipped=convertAnimation(nativePath(job.output),job.options,*job.animation,stop,report);
                     else skipped=convertVideo(job.input,nativePath(job.output),job.options,*job.video,stop,report);
-                    if(original&&!skipped)preserveDate(job.output,*original);
+                    if(!skipped){artifacts.append(job.output);if(original)preserveDate(job.output,*original);}
                 } else if(session) {
                     const auto published=[&](const std::filesystem::path& path) {
                         const auto name=QString::fromStdString(path.u8string());
-                        if(actualOutput.isEmpty())actualOutput=name;
+                        artifacts.append(name);
                         if(original)preserveDate(name,*original);
                     };
                     skipped=session->convert_frames(nativePath(job.output),job.options,job.rename_frame_conflicts,stop,published).skipped;
                 } else {
                     skipped=converter_(nativePath(job.input),nativePath(job.output),job.options).skipped;
-                    if(original&&!skipped)preserveDate(job.output,*original);
+                    if(!skipped){artifacts.append(job.output);if(original)preserveDate(job.output,*original);}
                 }
             }catch(const std::exception& e){error=QString::fromUtf8(e.what());}catch(...){error="Unknown conversion failure";}
             if(!error.isEmpty()&&mediaCancelled&&mediaCancelled->load()){cancelled=true;error.clear();}
             error.replace("--mode process","Process pixels mode");error.replace("--raw-exposure","RAW exposure");
-            QMetaObject::invokeMethod(this,[this,job,error,skipped,cancelled,actualOutput] {
+            QMetaObject::invokeMethod(this,[this,job,error,skipped,cancelled,artifacts=std::move(artifacts)] {
                 --active_;activeThreads_-=int(job.options.threads);forJobInput(job,[&](const QString& input){activeInputs_.remove(input);});activeOutputs_.remove(job.input);activeBatches_.remove(job.input);activeMedia_.remove(job.input);++finished_;
                 if(cancelled)++cancelled_;else if(!error.isEmpty())++failed_;else if(skipped)++skipped_;else ++succeeded_;
-                finishFile(job,error,cancelled,skipped,actualOutput);
+                if(!artifacts.isEmpty())emit artifactsPublished(artifacts);
+                finishFile(job,error,cancelled,skipped,artifacts.value(0));
                 pump();
             },Qt::QueuedConnection);
         });

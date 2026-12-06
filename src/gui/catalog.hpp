@@ -21,7 +21,7 @@ struct Record {
     int width = 0, height = 0, bits = 0, iso = 0;
     double aperture = 0, shutter = 0, focal = 0;
     double displayAspect = 0;
-    bool video = false, raw = false, gainmap = false, hdr = false, inspected = false, thumbnailPending = false, thumbnailFailed = false;
+    bool animated = false, video = false, raw = false, gainmap = false, hdr = false, inspected = false, thumbnailPending = false, thumbnailFailed = false;
     QDateTime captured, created, modified;
     QDateTime imageDate() const { return captured.isValid()?captured:modified.isValid()?modified:created; }
     double aspectRatio() const { return displayAspect>0?displayAspect:height>0?double(width)/height:0; }
@@ -49,12 +49,18 @@ public:
     QString entryKey(int row) const;
     QString addDuplicate(const QString& path);
     void removeDuplicates(const QSet<QString>& keys);
-    void pruneDuplicates(const QSet<QString>& selectedFiles);
-    QStringList paths() const;
+    QStringList paths(bool includeOutputOnly = false) const;
     void addPaths(const QStringList& paths, bool recursive = true, bool includeVideos = true);
     void addGeneratedImage(const QString& path);
+    void addOutputArtifacts(const QStringList& paths);
+    void removeFromCollection(const QStringList& paths, bool artifacts);
+    bool isOutputArtifact(const QString& path) const { return artifacts_.contains(path); }
+    bool isLibraryFile(const QString& path) const { return !artifactOnly_.contains(path); }
+    int libraryCount() const { return fileCount()-artifactOnly_.size(); }
+    int artifactCount() const { return artifacts_.size(); }
     const QSet<QString>& videoPaths() const { return videoPaths_; }
     void removePaths(const QStringList& paths);
+    void clearLibrary();
     void clear();
     void setBackgroundMetadata(bool enabled);
     void setAspectSampling(bool enabled);
@@ -73,13 +79,14 @@ signals:
     void scanError(const QString& error);
     void folderDiscovered(const QString& path);
 private:
-    void insertPaths(const QVector<Record>& paths);
+    void insertPaths(const QVector<Record>& paths, bool artifacts = false);
     void notifyDuplicates(int first,int last,const QList<int>& roles = {});
     void pumpThumbnails();
     void cancelThumbnail(const QString& path);
     void fitThumbnailCache();
     void pumpMetadata();
     void cancelMetadata();
+    void cancelScans();
     bool metadataWanted(const QString& path) const;
     int find(const QString& path) const;
     QVector<Record> records_;
@@ -89,11 +96,12 @@ private:
     mutable QHash<QString,int> rowsByPath_;
     mutable bool rowIndexValid_ = false;
     int statusUpdateDepth_ = 0, firstStatusRow_ = -1, lastStatusRow_ = -1;
-    QSet<QString> known_, videoPaths_;
+    QSet<QString> known_, videoPaths_, artifacts_, artifactOnly_;
     QThreadPool scans_, workers_;
     QSemaphore sourceReadSlots_{2}; // At most two source handles, shared by thumbnails and metadata.
     static constexpr int ThumbnailBudget = 6;
     std::shared_ptr<std::atomic_bool> epoch_ = std::make_shared<std::atomic_bool>(true);
+    std::shared_ptr<std::atomic_bool> scanEpoch_ = std::make_shared<std::atomic_bool>(true);
     std::shared_ptr<std::atomic_bool> metadataToken_;
     QStringList metadataQueue_;
     QString metadataPath_;
@@ -112,8 +120,8 @@ private:
 QString catalogFieldKey(int column);
 struct Filter {
     QString search, text, format, range;
-    int status = 0; // All, Finished (3), Failed (4); collection membership is independent.
-    bool restrictPaths = false, videosOnly = false, manualOrder = false;
+    int status = 0; // All or Failed (4).
+    bool restrictPaths = false, videosOnly = false, manualOrder = false, artifactsOnly = false, libraryOnly = false;
     QSet<QString> paths;
     int minWidth = 0, minHeight = 0, minMaxEdge = 0;
     double minMegapixels = 0;

@@ -41,6 +41,9 @@ void applyDesktopStyle(int theme) {
         QGroupBox { font-weight: 600; border: 1px solid palette(mid); border-radius: 6px; margin-top: 10px; padding: 12px 8px 8px; }
         QGroupBox::title { subcontrol-origin: margin; left: 10px; }
         QPushButton { padding: 7px; }
+        QPushButton[collectionTab="true"]:checked, QPushButton[linkedSelection="true"] {
+            background: palette(highlight); color: palette(highlighted-text);
+        }
         QPushButton#convertVisible, QPushButton#convertSelected { padding: 7px 3px; }
         QToolButton[pushAppearance="true"] { padding: 7px; }
         QToolButton[pushAppearance="true"]::menu-indicator { image: none; width: 0px; }
