@@ -26,7 +26,6 @@
 #include <QKeyEvent>
 #include <QAction>
 #include <QActionGroup>
-#include <QPersistentModelIndex>
 #include <QApplication>
 #include <QAbstractSpinBox>
 #include <QCheckBox>
@@ -349,6 +348,11 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     layout->addWidget(viewScroll);
     views_=new QStackedWidget;list_=new FileListView;table_=new FileTableView;delegate_=new ThumbnailDelegate(list_);list_->setItemDelegate(delegate_);
     list_->setModel(proxy_);table_->setModel(proxy_);list_->setSelectionModel(selection_);table_->setSelectionModel(selection_);
+    browserScrollTimer_=new QTimer(this);browserScrollTimer_->setSingleShot(true);
+    connect(browserScrollTimer_,&QTimer::timeout,this,&MainWindow::applyBrowserScroll);
+    connect(list_,&FileListView::layoutProgressed,this,[this] {
+        if(restoringBrowserScroll_&&scrollView_==list_&&!browserScrollTimer_->isActive())browserScrollTimer_->start();
+    });
     table_->verticalHeader()->hide();table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);table_->setColumnWidth(Catalog::Name,260);table_->setColumnWidth(Catalog::Camera,190);for(int column:{Catalog::Captured,Catalog::Created,Catalog::Modified,Catalog::ExifDate})table_->setColumnWidth(column,170);for(int column:{Catalog::Path,Catalog::Error,Catalog::MetadataWarning})table_->setColumnWidth(column,300);table_->sortByColumn(Catalog::Name,Qt::AscendingOrder);
     detailColumnsTimer_=new QTimer(this);detailColumnsTimer_->setSingleShot(true);detailColumnsTimer_->setInterval(30);
     connect(detailColumnsTimer_,&QTimer::timeout,this,&MainWindow::updateDetailColumns);
@@ -451,8 +455,9 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     };
     connect(sidebar->tabBar(),&QTabBar::tabBarClicked,this,setInteractionForPage);
     connect(sidebar,&QTabWidget::currentChanged,this,[this,setInteractionForPage](int index){
-        setInteractionForPage(index);updateOutputQueueProfile();
-        if(instantBeforeVideo_.has_value()!=videoConversionActive())updateFilter();else updateCounts();
+        setInteractionForPage(index);
+        if(scrollKey_!=browserScrollKey())updateFilter();else updateCounts();
+        updateOutputQueueProfile();
         if(animationConversionActive())updateAnimationSummary();
     });
     connect(outputToggle,&QPushButton::toggled,this,[outputScroll,outputToggle](bool on){outputScroll->setVisible(on);outputToggle->setText(on?"▾ Output queue":"▸ Output queue");});
@@ -580,11 +585,11 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(smoothScrolling_,&QCheckBox::toggled,this,[this](bool enabled){list_->setSmoothScrolling(enabled);table_->setSmoothScrolling(enabled);});
     connect(autoAspect_,&QCheckBox::toggled,this,[this](bool on){if(on){if(!portraitAspect_->isChecked()&&aspectIndex_>=3)setThumbnailAspect(2);requestAspectSample();}else{aspectSamplePending_=false;aspectTimer_->stop();}});
     connect(portraitAspect_,&QCheckBox::toggled,this,[this](bool on){if(!autoAspect_->isChecked())return;if(!on&&aspectIndex_>=3)setThumbnailAspect(2);requestAspectSample();});
-    connect(list_,&FileListView::viewportChanged,this,[this]{
-        if(!changingAspect_&&!restoringBrowserScroll_)requestAspectSample();
+    connect(list_,&FileListView::viewportChanged,this,[this] {
+        if(!restoringBrowserScroll_)requestAspectSample();
     });
     connect(thumbnailFit_,&QPushButton::toggled,this,[this](bool fill){thumbnailFit_->setText(fill?"Fill":"Fit");delegate_->fill=fill;table_->setFillThumbnails(fill);list_->viewport()->update();});
-    connect(viewMode_,&QButtonGroup::idClicked,this,[this]{updatePresentation();requestAspectSample();});connect(size_,&QSlider::valueChanged,this,&MainWindow::updatePresentation);
+    connect(viewMode_,&QButtonGroup::idClicked,this,&MainWindow::updatePresentation);connect(size_,&QSlider::valueChanged,this,&MainWindow::updatePresentation);
     connect(list_,&FileListView::bulkSelectionChanged,this,[this](bool selecting){bulkSelecting_=selecting;});
     connect(table_,&FileTableView::bulkSelectionChanged,this,[this](bool selecting){bulkSelecting_=selecting;});
     connect(selection_,&QItemSelectionModel::selectionChanged,this,&MainWindow::changeSelection);
@@ -1675,14 +1680,15 @@ void MainWindow::removeImageSelection() {
         updateFilter();
     }
 }
-QString MainWindow::browserScrollKey() const {return browserPageKey()+":"+QString::number(viewMode_->checkedId());}
+QString MainWindow::browserScrollKey() const {
+    return browserPageKey()+":"+QString::number(viewMode_->checkedId())+(videoConversionActive()?":video":":image");
+}
 QList<QWidget*> MainWindow::browserControls() const {
     return {sort_,size_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_};
 }
 void MainWindow::switchBrowserState() {
     const auto key=browserPageKey();
     if(key==browserTabKey_)return;
-    list_->setSmoothScrolling(false);table_->setSmoothScrolling(false);
     saveBrowserScroll();
     restoringBrowserScroll_=true;
     if(!browserTabKey_.isEmpty()){
@@ -1725,26 +1731,56 @@ void MainWindow::saveBrowserScroll() {
     // A quick second tab switch must not save the intermediate reset-to-top
     // geometry while the first tab's deferred restoration is still pending.
     if(scrollView_&&!scrollKey_.isEmpty()&&!restoringBrowserScroll_){
+        const auto stopScroll=[this](auto* view){
+            view->setSmoothScrolling(false);
+            view->setSmoothScrolling(smoothScrolling_->isChecked());
+        };
+        if(scrollView_==list_)stopScroll(list_);
+        else stopScroll(table_);
         ViewportState state;state.scroll=QPoint(scrollView_->horizontalScrollBar()->value(),scrollView_->verticalScrollBar()->value());
         const auto current=selection_->currentIndex();if(current.isValid()){state.currentEntry=current.data(Catalog::EntryRole).toString();state.currentColumn=current.column();}
+        if(scrollView_==list_&&list_->viewMode()==QListView::IconMode&&state.scroll.y()>0) {
+            const auto visible=list_->firstVisibleRow(1);
+            if(!visible.isEmpty()) {
+                state.gridAnchor=visible.first().data(Catalog::EntryRole).toString();
+                state.gridAnchorOffset=double(list_->visualRect(visible.first()).top())/std::max(1,list_->gridSize().height());
+            }
+        }
         scrollPositions_[scrollKey_]=state;
     }
 }
 void MainWindow::restoreBrowserScroll() {
-    const auto key=scrollKey_;const auto state=scrollPositions_.value(key);auto* view=scrollView_;const auto generation=++scrollRestoreGeneration_;
     restoringBrowserScroll_=true;
-    QTimer::singleShot(0,this,[this,key,state,view,generation]{
-        if(generation!=scrollRestoreGeneration_||key!=scrollKey_||view!=scrollView_)return;
-        const bool previous=changingAspect_;changingAspect_=true;view->doItemsLayout();
-        QModelIndex current;
-        if(!state.currentEntry.isEmpty()){
-            const auto matches=proxy_->match(proxy_->index(0,0),Catalog::EntryRole,state.currentEntry,1,Qt::MatchExactly);
-            if(!matches.isEmpty())current=matches.first().siblingAtColumn(state.currentColumn);
-        }
-        selection_->setCurrentIndex(current,QItemSelectionModel::NoUpdate);
-        view->horizontalScrollBar()->setValue(state.scroll.x());view->verticalScrollBar()->setValue(state.scroll.y());
-        changingAspect_=previous;restoringBrowserScroll_=false;
-    });
+    browserScrollTimer_->start();
+}
+void MainWindow::applyBrowserScroll() {
+    if(!restoringBrowserScroll_||!scrollView_)return;
+    // QListView grows its scroll range as each batch is laid out. Setting the
+    // saved position against a partial range would clamp it to an earlier row.
+    if(scrollView_==list_&&!list_->hasCompleteLayout())return;
+    if(scrollView_==table_)table_->doItemsLayout();
+
+    const auto state=scrollPositions_.value(scrollKey_);
+    const auto entryIndex=[this](const QString& entry) -> QModelIndex {
+        if(entry.isEmpty())return {};
+        const auto matches=proxy_->match(proxy_->index(0,0),Catalog::EntryRole,entry,1,Qt::MatchExactly);
+        return matches.isEmpty()?QModelIndex{}:matches.first();
+    };
+    selection_->setCurrentIndex(entryIndex(state.currentEntry).siblingAtColumn(state.currentColumn),QItemSelectionModel::NoUpdate);
+    auto* vertical=scrollView_->verticalScrollBar();
+    int top=state.scroll.y();
+    if(const auto anchor=entryIndex(state.gridAnchor);anchor.isValid()) {
+        const auto rect=list_->visualRect(anchor);
+        const int offset=qRound(state.gridAnchorOffset*list_->gridSize().height());
+        if(rect.isValid())top=vertical->value()+rect.top()-std::max(offset,1-rect.height());
+    }
+    scrollView_->horizontalScrollBar()->setValue(state.scroll.x());
+    vertical->setValue(top);
+    restoringBrowserScroll_=false;
+    if(sampleAspectAfterRestore_||aspectSamplePending_) {
+        sampleAspectAfterRestore_=false;
+        requestAspectSample();
+    }
 }
 namespace {
 QString jobParentName(const QStringList& files) {
@@ -2048,13 +2084,20 @@ void MainWindow::updateFilter() {
         button->style()->unpolish(button);button->style()->polish(button);button->update();
     }
     switchBrowserState();
+    const auto key=browserScrollKey();
+    const bool changed=key!=scrollKey_;
+    if(changed) {
+        saveBrowserScroll();
+        restoringBrowserScroll_=true;
+        sampleAspectAfterRestore_=true;
+        aspectTimer_->stop();aspectSamplePending_=false;
+    }
     switchInstantFilter(videoConversionActive());
     const bool showFilters=metadataFilters_->isChecked();
     searchRow_->setVisible(showFilters);
     metadataFilterPanel_->setVisible(showFilters);
     updateReorderMode();
     jobButton_->setText(collection==2?jobText(viewedJob_):QString("Jobs"));
-    const auto key=browserScrollKey();const bool changed=key!=scrollKey_;if(changed)saveBrowserScroll();
     Filter f;f.status=collection==4?4:0;
     f.videosOnly=collection==VideoTab;
     f.artifactsOnly=collection==3;
@@ -2079,7 +2122,6 @@ void MainWindow::updateFilter() {
     syncSelection();syncingSelection_=wasSyncing;updateBackgroundMetadata();updateCounts();
     if(changed){
         scrollKey_=key;scrollView_=qobject_cast<QAbstractItemView*>(views_->currentWidget());restoreBrowserScroll();
-        requestAspectSample();
     }
 }
 void MainWindow::updateBackgroundMetadata() {
@@ -2094,8 +2136,7 @@ void MainWindow::updatePresentation() {
     restoringBrowserScroll_=true;
     applyPresentation();
     updateFilter();
-    if(!changingAspect_)restoreBrowserScroll();
-    else restoringBrowserScroll_=false;
+    restoreBrowserScroll();
 }
 void MainWindow::applyPresentation() {
     updateDetailColumns();
@@ -2110,18 +2151,23 @@ void MainWindow::applyPresentation() {
 }
 void MainWindow::requestAspectSample() {
     if(!autoAspect_->isChecked()||viewMode_->checkedId()!=0||catalog_->scanning()||!proxy_->rowCount())return;
+    if(restoringBrowserScroll_) {
+        sampleAspectAfterRestore_=true;
+        return;
+    }
     aspectSamplePending_=true;aspectTimer_->start();
 }
 void MainWindow::setThumbnailAspect(int index) {
     index=std::clamp(index,0,4);if(index==aspectIndex_)return;
-    const auto visible=list_->firstVisibleRow(1);const QPersistentModelIndex anchor=visible.isEmpty()?QModelIndex{}:visible.first();
-    const double offset=anchor.isValid()?double(list_->visualRect(anchor).top())/std::max(1,list_->gridSize().height()):0;
-    changingAspect_=true;aspectIndex_=index;updatePresentation();
-    if(anchor.isValid()&&viewMode_->checkedId()==0){list_->scrollTo(anchor,QAbstractItemView::PositionAtTop);list_->verticalScrollBar()->setValue(list_->verticalScrollBar()->value()-qRound(offset*list_->gridSize().height()));}
-    changingAspect_=false;
+    const bool wasRestoring=restoringBrowserScroll_;
+    aspectIndex_=index;
+    updatePresentation();
+    // Small grids can restore immediately. A large grid will resume when
+    // the remaining layout batches have established its full scroll range.
+    if(!wasRestoring)applyBrowserScroll();
 }
 void MainWindow::updateAutoThumbnailAspect() {
-    if(!aspectSamplePending_||viewMode_->checkedId()!=0||catalog_->scanning())return;
+    if(restoringBrowserScroll_||!aspectSamplePending_||viewMode_->checkedId()!=0||catalog_->scanning())return;
     const auto visible=list_->firstVisibleRow(3);
     if(visible.isEmpty())return;
     QList<int> matches;

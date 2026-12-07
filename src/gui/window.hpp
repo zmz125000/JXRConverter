@@ -124,6 +124,7 @@ private:
     void switchBrowserState();
     void applyPresentation();
     void restoreBrowserScroll();
+    void applyBrowserScroll();
     void loadJobs();
     void clearJobs();
     void saveJobs();
@@ -249,6 +250,8 @@ private:
         QPoint scroll;
         QString currentEntry;
         int currentColumn = 0;
+        QString gridAnchor;
+        double gridAnchorOffset = 0;
     };
     QHash<QString,BrowserState> browserStates_;
     struct FilterState {QVariantMap controls;QString search;};
@@ -260,15 +263,16 @@ private:
     QString filterTabKey_;
     QString browserTabKey_;
     QHash<QString,ViewportState> scrollPositions_;
-    quint64 scrollRestoreGeneration_ = 0;
+    QTimer* browserScrollTimer_ = nullptr;
     bool restoringBrowserScroll_ = false;
+    bool sampleAspectAfterRestore_ = false;
     QString scrollKey_;
     QAbstractItemView* scrollView_ = nullptr;
     int selectionModelChanges_ = 0;
     bool syncingSelection_ = false, bulkSelecting_ = false;
     bool jobHistoryLoaded_ = false, jobHistoryDirty_ = false;
     bool closeWhenIdle_ = false;
-    bool aspectSamplePending_ = false, changingAspect_ = false;
+    bool aspectSamplePending_ = false;
     Qt::SortOrder sortOrder_ = Qt::AscendingOrder;
 };
 }

@@ -25,12 +25,14 @@ public:
     void selectAll() override;
     void scrollTo(const QModelIndex& index, ScrollHint hint = EnsureVisible) override;
     QModelIndexList firstVisibleRow(int count = 2) const;
+    bool hasCompleteLayout() const;
 signals:
     void pathsDropped(const QStringList& paths);
     void fileReordered(const QSet<QString>& entries, const QString& target, bool after);
     void duplicateCard(const QModelIndex& index);
     void bulkSelectionChanged(bool selecting);
     void viewportChanged();
+    void layoutProgressed();
 protected:
     void wheelEvent(QWheelEvent*) override;
     void hideEvent(QHideEvent*) override;

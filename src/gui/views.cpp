@@ -505,11 +505,11 @@ void FileListView::resizeEvent(QResizeEvent* event) {
 }
 void FileListView::updateGeometries() {
     QListView::updateGeometries();
+    emit layoutProgressed();
     if(inBaseResize_||!resizeAnchor_.isValid())return;
     // The first batch can temporarily shrink the scroll range. Wait for the
     // complete layout before positioning the previously visible item.
-    const auto last=model()->index(model()->rowCount(rootIndex())-1,modelColumn(),rootIndex());
-    if(!visualRect(last).isValid())return;
+    if(!hasCompleteLayout())return;
     const auto rect=visualRect(resizeAnchor_);
     if(rect.isValid()) {
         const int top=std::max(resizeAnchorTop_,1-rect.height());
@@ -518,6 +518,11 @@ void FileListView::updateGeometries() {
     }
     resizeAnchor_=QModelIndex{};
     emit viewportChanged();
+}
+bool FileListView::hasCompleteLayout() const {
+    if(!model()||!model()->rowCount(rootIndex()))return true;
+    const auto last=model()->index(model()->rowCount(rootIndex())-1,modelColumn(),rootIndex());
+    return visualRect(last).isValid();
 }
 void FileListView::updateCellSize() {
     // LocalViewer 535800129: GridCells.Adaptive chooses columns from the

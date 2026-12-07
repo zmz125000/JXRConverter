@@ -2726,6 +2726,86 @@ private slots:
         window.findChild<QPushButton*>("statusFinished")->click();
         QCOMPARE(window.findChild<QButtonGroup*>("viewMode")->checkedId(),2);QCOMPARE(window.findChild<FileTableView*>()->columnWidth(Catalog::Name),310);
     }
+    void conversionTabsRestoreBatchedViewport() {
+        appSettings().clear();
+        MainWindow window;
+        window.resize(1100,700);
+        window.show();
+        window.findChild<QCheckBox*>("autoThumbnailAspect")->setChecked(false);
+        auto* view=window.findChild<FileListView*>();
+        auto* bar=view->verticalScrollBar();
+        auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
+        auto* proxy=window.filterModel();
+        const auto directory=root("conversion-tab-scroll");
+        const auto source=makeImage(directory,"image-000.jpg",32,24,100);
+        const int images=view->batchSize()*3;
+        QStringList files{source};
+        for(int i=1;i<images;++i) {
+            const auto path=directory+QString("/image-%1.jpg").arg(i,3,10,QChar('0'));
+            QVERIFY(QFile::copy(source,path));
+            files.append(path);
+        }
+        constexpr int videos=12;
+        for(int i=0;i<videos;++i) {
+            QFile file(directory+QString("/video-%1.mkv").arg(i));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            files.append(file.fileName());
+        }
+        window.addPaths(files);
+        QTRY_COMPARE(proxy->rowCount(),images+videos);
+        QTRY_VERIFY(view->visualRect(proxy->index(images+videos-1,0)).isValid());
+
+        const auto scrollToRow=[&](int row) {
+            view->scrollTo(proxy->index(row,0),QAbstractItemView::PositionAtTop);
+            bar->setValue(bar->value()+17);
+            return bar->value();
+        };
+        const auto firstVisible=[&] {
+            const auto row=view->firstVisibleRow(1);
+            return row.isEmpty()?QString{}:row.first().data(Catalog::EntryRole).toString();
+        };
+
+        const int conversionPosition=scrollToRow(images/2);
+        const auto conversionEntry=firstVisible();
+        QVERIFY(!conversionEntry.isEmpty());
+        tabs->setCurrentIndex(2);
+        QCOMPARE(bar->value(),conversionPosition);
+        QCOMPARE(firstVisible(),conversionEntry);
+        const int gifPosition=scrollToRow(images*3/4);
+        const auto gifEntry=firstVisible();
+        QVERIFY(!gifEntry.isEmpty()&&gifEntry!=conversionEntry);
+        tabs->setCurrentIndex(0);
+        QCOMPARE(bar->value(),gifPosition);
+        QCOMPARE(firstVisible(),gifEntry);
+        tabs->setCurrentIndex(2);
+
+        tabs->setCurrentIndex(1);
+        QTRY_COMPARE(proxy->rowCount(),videos);
+        QTRY_COMPARE(bar->value(),0);
+        QTRY_VERIFY(bar->maximum()>0);
+        const int videoPosition=bar->maximum();
+        bar->setValue(videoPosition);
+        tabs->setCurrentIndex(0);
+        QTRY_COMPARE(proxy->rowCount(),images+videos);
+        QTRY_COMPARE(firstVisible(),gifEntry);
+        QCOMPARE(bar->value(),gifPosition);
+
+        // A second switch before layout completes must preserve both saved positions.
+        tabs->setCurrentIndex(1);
+        tabs->setCurrentIndex(0);
+        tabs->setCurrentIndex(2);
+        QTRY_COMPARE(firstVisible(),gifEntry);
+        QCOMPARE(bar->value(),gifPosition);
+        tabs->setCurrentIndex(1);
+        QTRY_COMPARE(bar->value(),videoPosition);
+
+        // A change in grid aspect while on Video changes pixel positions.
+        // Returning to Conversion must still show the same first entry.
+        auto* aspect=window.findChild<QToolButton*>("thumbnailAspect");
+        aspect->menu()->actions()[0]->trigger();
+        tabs->setCurrentIndex(0);
+        QTRY_COMPARE(firstVisible(),gifEntry);
+    }
     void optionalJobNavigationAndPopup() {
         appSettings().clear();
         {
