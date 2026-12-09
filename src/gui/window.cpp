@@ -542,11 +542,11 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
             else if(addToImageList&&action==addToImageList) {
                 QStringList outputOnly;
                 for(const auto& path:queueSelection)if(!catalog_->isLibraryFile(path))outputOnly.append(path);
-                if(!outputOnly.isEmpty())catalog_->addPaths(outputOnly,false);
                 auto& files=collectionSelections_["0:"].files;
                 for(const auto& path:queueSelection)files.insert(path);
                 statusFilter_->button(0)->setChecked(true);
                 updateFilter();
+                addPaths(outputOnly);
             }
             else if(action==sendJob){createDraftJob(queueSelection);}
             else if(action==cancelSelected){queue_->cancelPendingFor(queueSelection);}
@@ -2007,8 +2007,15 @@ void MainWindow::addDroppedPaths(const QStringList& paths) {
 void MainWindow::addPaths(const QStringList& paths) {
     if(!paths.isEmpty()){
         if(statusFilter_->checkedId()!=0){statusFilter_->button(0)->setChecked(true);updateFilter();}
-        catalog_->addPaths(paths,recursive_->isChecked(),includeVideos_->isChecked());
+        std::function<void()> onImageAdded;
+        if(videoConversionActive())onImageAdded=[this]{leaveVideoConversionForImage();};
+        catalog_->addPaths(paths,recursive_->isChecked(),includeVideos_->isChecked(),std::move(onImageAdded));
     }
+}
+
+void MainWindow::leaveVideoConversionForImage() {
+    auto* tabs=findChild<QTabWidget*>("settingsTabs");
+    if(tabs->currentWidget()==videoPage_)tabs->setCurrentIndex(0);
 }
 
 void MainWindow::importVideoFrame(const QString& source) {
@@ -2024,6 +2031,7 @@ void MainWindow::importVideoFrame(const QString& source) {
         collectionSelections_["0:"].files={path};
         rememberedImages_.insert(path);
         catalog_->addGeneratedImage(path);
+        leaveVideoConversionForImage();
         requestAspectSample();
         syncSelection();
         updateCounts();

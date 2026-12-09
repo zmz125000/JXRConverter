@@ -50,7 +50,8 @@ public:
     QString addDuplicate(const QString& path);
     void removeDuplicates(const QSet<QString>& keys);
     QStringList paths(bool includeOutputOnly = false) const;
-    void addPaths(const QStringList& paths, bool recursive = true, bool includeVideos = true);
+    void addPaths(const QStringList& paths, bool recursive = true, bool includeVideos = true,
+                  std::function<void()> onImageAdded = {});
     void addGeneratedImage(const QString& path);
     void addOutputArtifacts(const QStringList& paths);
     void removeFromCollection(const QStringList& paths, bool artifacts);
@@ -78,7 +79,7 @@ signals:
     void scanError(const QString& error);
     void folderDiscovered(const QString& path);
 private:
-    void insertPaths(const QVector<Record>& paths, bool artifacts = false);
+    bool insertPaths(const QVector<Record>& paths, bool artifacts = false);
     void notifyDuplicates(int first,int last,const QList<int>& roles = {});
     void pumpThumbnails();
     void cancelThumbnail(const QString& path);

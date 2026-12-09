@@ -391,15 +391,24 @@ int Catalog::find(const QString& path) const {
     }
     return rowsByPath_.value(path,-1);
 }
-void Catalog::addPaths(const QStringList& paths, bool recursive, bool includeVideos) {
+void Catalog::addPaths(const QStringList& paths, bool recursive, bool includeVideos,
+                       std::function<void()> onImageAdded) {
     const auto epoch=scanEpoch_;
+    const auto notifyImageAdded=onImageAdded?std::make_shared<std::function<void()>>(std::move(onImageAdded)):nullptr;
     ++scanning_;emit scanStateChanged(true);
-    scans_.start([this,paths,recursive,includeVideos,epoch] {
+    scans_.start([this,paths,recursive,includeVideos,epoch,notifyImageAdded] {
         QVector<Record> batch;
         auto send=[&] {
             if(batch.isEmpty()||!epoch->load())return;
             auto ready=std::move(batch);batch.clear();
-            QMetaObject::invokeMethod(this,[this,ready,epoch]{if(epoch->load())insertPaths(ready);},Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this,[this,ready,epoch,notifyImageAdded] {
+                if(!epoch->load())return;
+                if(insertPaths(ready)&&notifyImageAdded&&*notifyImageAdded) {
+                    auto notify=std::move(*notifyImageAdded);
+                    *notifyImageAdded={};
+                    notify();
+                }
+            },Qt::QueuedConnection);
         };
         auto add=[&](const QString& path,const QFileInfo& info,bool allowVideo) {
             const bool video=allowVideo&&supportedVideoFile(path);
@@ -443,15 +452,17 @@ void Catalog::addOutputArtifacts(const QStringList& paths) {
     }
     insertPaths(records,true);
 }
-void Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
+bool Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
     const auto epoch=epoch_;
     QVector<Record> additions;
+    bool imageAdded=false;
     for(auto r:paths) {
         if(!epoch->load())break;
         const auto id=key(r.path);if(id.isEmpty())continue;
         if(known_.contains(id)){
             const bool changed=artifacts?!artifacts_.contains(r.path):artifactOnly_.remove(r.path);
             if(artifacts)artifacts_.insert(r.path);
+            if(!artifacts&&changed&&!r.video)imageAdded=true;
             const int row=changed?find(r.path):-1;
             if(row>=0)emit dataChanged(index(row,0),index(row,ColumnCount-1));
             continue;
@@ -461,6 +472,7 @@ void Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
         if(r.format=="JPG"||r.format=="JPE")r.format="JPEG";
         r.raw=!r.video&&!QSet<QString>{"EXR","HDR","RADIANCE","RGBE","XYZE","PIC","PFM","HEIC","HEIF","HEICS","HEIFS","HIF","PNG","WEBP","TIF","TIFF","BMP","GIF","JPEG","AVIF","JXL","JXR","WDP","HDP"}.contains(r.format);
         if(!r.video)metadataQueue_.append(r.path);
+        if(!artifacts&&!r.video)imageAdded=true;
         additions.append(std::move(r));
     }
     if(!additions.isEmpty()){
@@ -472,6 +484,7 @@ void Catalog::insertPaths(const QVector<Record>& paths,bool artifacts) {
     // In browsing mode let the first paint schedule a combined thumbnail and
     // metadata read, rather than inspecting files before their thumbnails.
     if(backgroundMetadata_)pumpMetadata();
+    return imageAdded;
 }
 bool Catalog::metadataWanted(const QString& path) const {
     return backgroundMetadata_||visibleThumbnails_.contains(path);

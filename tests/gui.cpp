@@ -1570,6 +1570,35 @@ private slots:
         QCOMPARE(selection->selectedRows().size(),1);
         QCOMPARE(selection->selectedRows().first().data(Catalog::PathRole).toString(),c);
     }
+    void addingImagesLeavesVideoConversion() {
+        appSettings().clear();
+        MainWindow window;
+        auto* tabs=window.findChild<QTabWidget*>("settingsTabs");
+        auto* videoTab=window.findChild<QWidget*>("videoConversionScroll");
+        auto* conversionTab=window.findChild<QWidget*>("conversionScroll");
+        const auto directory=root("import-from-video");
+        const auto image=makeImage(directory,"image.jpg",32,24,100);
+        QFile video(directory+"/clip.mkv");
+        QVERIFY(video.open(QIODevice::WriteOnly));
+        video.close();
+
+        tabs->setCurrentWidget(videoTab);
+        window.addPaths({video.fileName()});
+        QTRY_VERIFY(!window.catalog()->scanning());
+        QCOMPARE(tabs->currentWidget(),videoTab);
+        QCOMPARE(window.filterModel()->rowCount(),1);
+
+        window.addPaths({image});
+        QTRY_COMPARE(tabs->currentWidget(),conversionTab);
+        QCOMPARE(window.filterModel()->rowCount(),2);
+
+        const auto folder=root("import-folder-from-video");
+        makeImage(folder,"second.jpg",32,24,100);
+        tabs->setCurrentWidget(videoTab);
+        window.addPaths({folder});
+        QTRY_COMPARE(tabs->currentWidget(),conversionTab);
+        QCOMPARE(window.filterModel()->rowCount(),3);
+    }
     void videosInLibraryAndConversion() {
         appSettings().clear();
         MainWindow window;

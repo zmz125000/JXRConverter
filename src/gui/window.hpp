@@ -140,6 +140,7 @@ private:
     void updateMode();
     void updateOutputSettings();
     void updateFilter();
+    void leaveVideoConversionForImage();
     void switchInstantFilter(bool video);
     void updateBackgroundMetadata();
     void updatePresentation();
