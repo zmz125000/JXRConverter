@@ -301,7 +301,7 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
         skcms_ICCProfile source{}, destination{};
         bool ok = image->icc.size <= 16u * 1024u * 1024u &&
             skcms_Parse(image->icc.data, image->icc.size, &source) &&
-            make_linear_bt2020_profile(&destination);
+            make_linear_sdr_profile(source,&destination,cg);
         for (unsigned y = 0; ok && y < h; ++y) {
             ok = skcms_Transform(row_base + static_cast<size_t>(y) * row_bytes,
                 skcms_PixelFormat_RGBA_16161616LE, skcms_AlphaFormat_Unpremul, &source,
@@ -313,7 +313,7 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
             ALOGE("AVIF ICC conversion failed");
             return -13;
         }
-        if (out_cg) *out_cg = UHDR_CG_BT_2100;
+        if (out_cg) *out_cg = cg;
         if (out_transfer) *out_transfer = 0;
         return 0;
     }

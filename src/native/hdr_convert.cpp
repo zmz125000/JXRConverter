@@ -379,6 +379,15 @@ bool setup_full_frame(PKImageDecode* dec, PKPixelFormatGUID* fmt, unsigned max_e
     return true;
 }
 
+std::vector<uint8_t> jxr_color_context(PKImageDecode* decoder) {
+    U32 size=0;
+    if(Failed(decoder->GetColorContext(decoder,nullptr,&size)) || !size || size>=16u*1024u*1024u)return {};
+    std::vector<uint8_t> context(size);
+    if(Failed(decoder->GetColorContext(decoder,context.data(),&size)) || size>context.size())return {};
+    context.resize(size);
+    return context;
+}
+
 /**
  * Decode JXR from an in-memory buffer (no temp file).
  * Same approach as branch `hdr` HdrJxr: CreateStreamFromMemory + native pixel format.
@@ -492,20 +501,7 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
     }
 
     // Embedded color context (ICC) takes priority over pixel-format defaults (WIC).
-    std::vector<uint8_t> color_ctx;
-    {
-        U32 cb = 0;
-        ERR cc = decoder->GetColorContext(decoder, nullptr, &cb);
-        if (!Failed(cc) && cb > 0 && cb < (16u * 1024u * 1024u)) {
-            color_ctx.resize(cb);
-            cc = decoder->GetColorContext(decoder, color_ctx.data(), &cb);
-            if (Failed(cc) || cb == 0) {
-                color_ctx.clear();
-            } else {
-                color_ctx.resize(cb);
-            }
-        }
-    }
+    auto color_ctx=jxr_color_context(decoder);
     // WIC: valid color context wins over integer→sRGB / float→scRGB inference.
     // Any parseable ICC (including ≈sRGB) is applied with its full TRC — do not
     // assume float storage is linear when a context is present.
@@ -1544,7 +1540,10 @@ jxrc::ImageInfo inspect_jxr(const uint8_t* data,size_t size) {
         case JxrPix::RgbaF16:case JxrPix::Fixed16:info.bits=16;info.hdr=true;break;
         case JxrPix::Rgb16:case JxrPix::Rgba16:case JxrPix::Gray16:info.bits=16;break;
         case JxrPix::Rgb101010:info.bits=10;break;default:break;}
-    info.transfer=info.hdr?"Linear":"SDR";info.primaries="Source profile";return info;
+    const auto icc=jxr_color_context(decoder);
+    info.source_primaries=source_primaries(1,icc.data(),icc.size());
+    info.extended_rgb=info.hdr;info.scrgb=info.hdr&&icc.empty();
+    info.transfer=info.hdr?"Linear":"SDR";info.primaries=icc.empty()?"BT.709":"ICC";return info;
 }
 
 int decode_jxr_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,bool to_bt2020) {

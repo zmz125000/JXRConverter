@@ -102,19 +102,32 @@ build/jxrconvert input.avif output.jxl --mode process --target jxl-linear
 build/jxrconvert input.jxl output.avif --mode process --target avif-pq --exposure -0.5
 build/jxrconvert input.jxr output.jpg --mode process --target jpeg --max-edge 2048
 
+# Keep Display P3 when changing the transfer function to PQ.
+build/jxrconvert p3.png output.avif --mode process --target avif-pq --export-color-space preserve
+
 # Process a RAW file using custom HDR controls.
 build/jxrconvert camera.dng output.avif --mode process --target avif-gainmap \
   --raw-exposure 0.5 --raw-wb kelvin --raw-kelvin 6000 \
   --raw-highlight-stops 1 --raw-shoulder 0.6 --raw-target-nits 1500
 ```
 
-Targets are `jpeg`, `jpeg-gainmap`, `jxl`, `jxl-linear`, `jxl-scrgb`, `jxl-pq`, `jxl-hlg`, `jxl-gainmap`, `avif`, `avif-pq`, `avif-hlg`, `avif-gainmap`, `png`, `png-hdr` (also `png-pq`), `png-hlg`, and `webp`. WebP is 8-bit SDR with lossy and lossless presets, alpha, ICC profiles, and optional EXIF. Use `--mode process` to render HDR to WebP. Other generic targets in preservation mode retain the source transfer, so `--target png` can retain a PQ or HLG source. Explicit PQ and HLG targets require `--mode process`. Still-image `jxl-gainmap` also requires `--mode process`, with `--gain-map-reconstruction full` when regenerating HDR from a gain-map source.
+Targets are `jpeg`, `jpeg-gainmap`, `jxl`, `jxl-linear`, `jxl-scrgb`, `jxl-pq`, `jxl-hlg`, `jxl-gainmap`, `avif`, `avif-pq`, `avif-hlg`, `avif-gainmap`, `png`, `png-hdr` (also `png-pq`), `png-hlg`, and `webp`. WebP is 8-bit SDR with lossy and lossless presets, alpha, ICC profiles, and optional EXIF. Use `--mode process` to render HDR to WebP. Other generic targets in preservation mode retain the source transfer, so `--target png` can retain a PQ or HLG source. Explicit PQ and HLG targets and still-image `jxl-gainmap` require `--mode process`. Use `--gain-map-reconstruction full` to reconstruct HDR from an existing gain map.
 
-PNG uses direct integer samples for preservation and untouched SDR exports, retaining source profiles and straight alpha. Pixel edits use the float32 path. PNG cannot preserve gain maps or extended floating HDR directly; use process mode to render those inputs. `--png-depth 8|16` sets PNG precision independently of quality presets. Auto bit depth defaults on (8 bits for 8-bit sources, 16 for deeper sources); use `--no-auto-bit-depth` to apply the selected depth directly.
+PNG uses direct integer samples for preservation and untouched SDR exports, retaining source profiles and straight alpha. Pixel edits use the float32 path. PNG cannot preserve gain maps or extended floating HDR directly. Use process mode to render those inputs. `--png-depth 8|16` sets PNG precision independently of quality presets. Auto bit depth defaults to 8 bits for 8-bit sources and 16 for deeper sources or processed PQ/HLG. Use `--no-auto-bit-depth` to apply the selected depth directly.
 
 HLG PNG, JXL and AVIF exports accept display-linear float32 RGB (1.0 = 203 nits). They apply the inverse BT.2100 OOTF followed by the HLG OETF, using the same 1000-nit reference display and gamma 1.2 as the decoders. Values outside the HLG encoding range are clipped. JXL records a 1000-nit intensity target; PNG and AVIF carry HLG CICP tags.
 
 Preservation mode retains compatible source metadata and avoids linearization, tone mapping, and HDR reconstruction. Codec quantization and color/bit-depth conversion can still change sample values. JPEG is lossy, including with the `lossless` preset. `--jpeg-transcoding` passes compressed SDR JPEG data directly to libjxl when exporting SDR JXL without exposure or resizing. Gain-map sources are rejected on this path.
+
+In Process mode, the target selects SDR or HDR. `--max-edge` limits size without upscaling. Encoding SDR as PQ keeps reference white at 203 nits.
+
+| `--export-color-space` | Process mode behavior |
+|---|---|
+| `auto` (default) | Use BT.2020 for PQ and HLG. Keep supported source primaries for SDR. Warn when a custom profile needs a fallback. |
+| `preserve` | Require the source gamut even when changing transfer. Fail if a custom gamut cannot be retained. |
+| `srgb`, `display-p3`, `bt2020` | Convert linear RGB to the requested primaries. HDR keeps its transfer and brightness range. |
+
+The default **mode** is still `--mode preserve`, which retains compatible source encoding and rejects pixel edits. The separate **gamut** option `--export-color-space preserve` works with `--mode process` for resizing or transfer changes. The legacy `--srgb-clamp` is equivalent to `--export-color-space srgb`. See the [color and size examples](docs/conversion-matrix.md#color-and-size-in-process-pixels-mode) for scRGB, gain maps and conflicts.
 
 Process mode decodes and processes linear-light pixels. SDR targets clip above 203 nits by default. `--sdr-tone-map` enables highlight compression. Its default mapper is `skiv-custom`: SKIV’s ICtCp intensity/chroma curve anchored at the manual SDR shoulder and SDR white. Pixels below the shoulder stay unchanged. `--sdr-tone-mapper skiv` uses SKIV’s original export settings (120-nit PQ target, 10000-nit cap, 1.18 intensity exponent, and 99.94th-percentile luminance). Stock SKIV and SKIV (custom) ignore Auto tone curve, color mapping, and tonal-zone adjustments; only SKIV (custom) uses our shoulder and HDR range controls. `--sdr-tone-mapper skiv-manual` adds Shadows, Midtones, and Highlights before the SKIV (custom) curve, keeping the HDR range until SKIV compresses it. Use `--sdr-color-mapping ictcp` with SKIV (manual), Logarithmic, Extended Reinhard, or Reinhard to compress ICtCp intensity and reduce highlight chroma to fit the working gamut. Auto tone curve is enabled by default for mappers that support it. It automatically dims bright HDR midtones in bright daylight scenes (keeping shadows, peak highlights, and dark/SDR scenes neutral) while Shadows and Highlights remain manual. Use `--no-sdr-auto-tone-curve` to set midtones manually. The other choices are `logarithmic`, `extended-reinhard`, and `reinhard`; `--sdr-hdr-range` caps the range, using the actual image peak when it is lower. `--sdr-auto-hdr-range` uses the image peak without a cap. The same SDR mapping supplies new JPEG/AVIF gain-map bases. RAW source mode follows sensor headroom up to 10,000 nits. `--raw-mode boost` opens highlights toward the default 1,500-nit target. RAW adjustment flags select custom mode unless `--raw-mode` is explicitly supplied. Gain-map output from an SDR source does not add highlight detail.
 

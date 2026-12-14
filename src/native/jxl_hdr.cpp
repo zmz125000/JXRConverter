@@ -291,6 +291,10 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
                                 dec.get(), JXL_COLOR_PROFILE_TARGET_ORIGINAL, source_icc.data(),
                                 source_icc.size()) != JXL_DEC_SUCCESS) {
                             source_icc.clear();
+                        } else if(!have_src && info.exponent_bits_per_sample==0) {
+                            skcms_ICCProfile profile{};
+                            if(skcms_Parse(source_icc.data(),source_icc.size(),&profile))
+                                cg=sdr_profile_gamut(profile);
                         }
                     }
                 }

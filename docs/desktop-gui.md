@@ -83,8 +83,9 @@ RAW outputs bypass Pixel-processing Exposure (EV); use Custom RAW Exposure inste
 **sRGB clamp** (Process pixels only, off by default) converts output colors to
 sRGB/BT.709 primaries and clamps negative RGB channels. SDR targets use their
 normal sRGB range; HDR targets retain their selected transfer and HDR brightness
-range. It overrides both BT.2020 controls. Untouched scRGB → linear JXL keeps its
-direct signed/extended path, just as with scRGB → BT.2020 disabled. The CLI
+range. It overrides both BT.2020 controls, including for linear JXL. Leave
+the clamp off to keep signed scRGB samples. Processed PQ and HLG default to
+BT.2020. The CLI
 option is `--srgb-clamp`. GUI-generated filenames add `_srgb` before the extension
 when enabled, for example `photo_sdr_srgb.avif`.
 

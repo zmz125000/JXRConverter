@@ -43,6 +43,7 @@ ImageInfo inspect_bytes(const std::vector<uint8_t>& bytes) {
         if(out.gainmap)out.transfer="Gain map";
         out.hdr=out.gainmap;
         out.primaries=jpeg.icc.empty()?"sRGB":"ICC";
+        out.source_primaries=source_primaries(1,jpeg.icc.data(),jpeg.icc.size());
         out.wide_gamut=!jpeg.cmyk&&icc_needs_wide_gamut(jpeg.icc.data(),jpeg.icc.size());
         if(jpeg.orientation>=5)std::swap(out.width,out.height);
     } else if(is_avif_input(bytes.data(),bytes.size())) {
@@ -56,6 +57,8 @@ ImageInfo inspect_bytes(const std::vector<uint8_t>& bytes) {
         out.transfer=out.gainmap?"Gain map":image->transferCharacteristics==16?"PQ":image->transferCharacteristics==18?"HLG":image->transferCharacteristics==8?"Linear":"SDR";
         out.hdr=out.gainmap||image->transferCharacteristics==16||image->transferCharacteristics==18||image->transferCharacteristics==8;
         out.primaries=image->icc.size?"ICC":image->colorPrimaries==9?"BT.2020":image->colorPrimaries==12?"Display P3":"BT.709";
+        out.source_primaries=source_primaries(image->colorPrimaries,image->icc.data,
+            image->transferCharacteristics==16||image->transferCharacteristics==18?0:image->icc.size);
         out.wide_gamut=image->colorPrimaries==9||image->colorPrimaries==12||icc_needs_wide_gamut(image->icc.data,image->icc.size);
         int orientation=source_orientation(bytes.data(),bytes.size(),1,nullptr);if(orientation>=5)std::swap(out.width,out.height);
     } else if(is_heif_input(bytes.data(),bytes.size())) {
@@ -64,22 +67,38 @@ ImageInfo inspect_bytes(const std::vector<uint8_t>& bytes) {
         auto dec=JxlDecoderMake(nullptr);
         if(!dec||JxlDecoderSubscribeEvents(dec.get(),JXL_DEC_BASIC_INFO|JXL_DEC_COLOR_ENCODING)!=JXL_DEC_SUCCESS)throw std::runtime_error("Cannot allocate JXL inspector");
         JxlDecoderSetInput(dec.get(),bytes.data(),bytes.size());JxlDecoderCloseInput(dec.get());
-        float intensity=0;
+        float intensity=0;bool floating=false;
         for(;;){auto status=JxlDecoderProcessInput(dec.get());
-            if(status==JXL_DEC_BASIC_INFO){JxlBasicInfo info{};if(JxlDecoderGetBasicInfo(dec.get(),&info)!=JXL_DEC_SUCCESS)break;out.width=info.xsize;out.height=info.ysize;out.bits=info.bits_per_sample;out.format="JXL";intensity=info.intensity_target;out.animated=info.have_animation;out.hdr=info.intensity_target>=400.f;}
+            if(status==JXL_DEC_BASIC_INFO) {
+                JxlBasicInfo info{};if(JxlDecoderGetBasicInfo(dec.get(),&info)!=JXL_DEC_SUCCESS)break;
+                out.width=info.xsize;out.height=info.ysize;out.bits=info.bits_per_sample;out.format="JXL";
+                intensity=info.intensity_target;out.animated=info.have_animation;out.hdr=intensity>=400.f;
+                floating=info.exponent_bits_per_sample>0;
+            }
             else if(status==JXL_DEC_COLOR_ENCODING){JxlColorEncoding color{};
                 if(JxlDecoderGetColorAsEncodedProfile(dec.get(),JXL_COLOR_PROFILE_TARGET_ORIGINAL,&color)==JXL_DEC_SUCCESS) {
                     out.transfer=color.transfer_function==JXL_TRANSFER_FUNCTION_PQ?"PQ":color.transfer_function==JXL_TRANSFER_FUNCTION_HLG?"HLG":color.transfer_function==JXL_TRANSFER_FUNCTION_LINEAR?"Linear":"SDR";
                     out.hdr=out.hdr||(intensity==80.f&&color.transfer_function==JXL_TRANSFER_FUNCTION_LINEAR&&color.primaries==JXL_PRIMARIES_SRGB)||color.transfer_function==JXL_TRANSFER_FUNCTION_PQ||color.transfer_function==JXL_TRANSFER_FUNCTION_HLG;
                     out.primaries=color.primaries==JXL_PRIMARIES_2100?"BT.2020":color.primaries==JXL_PRIMARIES_P3?"Display P3":"BT.709";
                     out.wide_gamut=color.primaries!=JXL_PRIMARIES_SRGB&&color.color_space!=JXL_COLOR_SPACE_GRAY;
+                    out.extended_rgb=floating && color.color_space==JXL_COLOR_SPACE_RGB && color.transfer_function==JXL_TRANSFER_FUNCTION_LINEAR;
+                    out.scrgb=out.extended_rgb && color.white_point==JXL_WHITE_POINT_D65 &&
+                        color.primaries==JXL_PRIMARIES_SRGB && intensity==80.f;
+                    if(color.color_space!=JXL_COLOR_SPACE_GRAY)
+                        out.source_primaries=color.white_point!=JXL_WHITE_POINT_D65?ColorPrimaries::custom:
+                            color.primaries==JXL_PRIMARIES_P3?ColorPrimaries::display_p3:
+                            color.primaries==JXL_PRIMARIES_2100?ColorPrimaries::bt2020:
+                            color.primaries==JXL_PRIMARIES_SRGB?ColorPrimaries::bt709:ColorPrimaries::custom;
                 } else {
                     out.transfer="ICC";out.primaries="ICC";
+                    out.source_primaries=ColorPrimaries::custom;
                     size_t size=0;
                     if(JxlDecoderGetICCProfileSize(dec.get(),JXL_COLOR_PROFILE_TARGET_ORIGINAL,&size)==JXL_DEC_SUCCESS&&size&&size<=16u*1024*1024) {
                         std::vector<uint8_t> icc(size);
-                        if(JxlDecoderGetColorAsICCProfile(dec.get(),JXL_COLOR_PROFILE_TARGET_ORIGINAL,icc.data(),icc.size())==JXL_DEC_SUCCESS)
+                        if(JxlDecoderGetColorAsICCProfile(dec.get(),JXL_COLOR_PROFILE_TARGET_ORIGINAL,icc.data(),icc.size())==JXL_DEC_SUCCESS) {
+                            out.source_primaries=source_primaries(2,icc.data(),icc.size());
                             out.wide_gamut=icc_needs_wide_gamut(icc.data(),icc.size());
+                        }
                     }
                 }
                 break;

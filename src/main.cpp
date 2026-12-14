@@ -40,8 +40,11 @@ Processing controls (PQ/HLG targets require process mode):
   --no-sdr-auto-tone-curve      Use the manual midtones control
   --sdr-auto-hdr-range          Use the F32 image peak instead of fixed nits
   --exposure -3..3              Non-RAW linear-light exposure in stops
-  --max-edge PIXELS             Resize longest edge; 0 disables resizing
-  --srgb-clamp                 Limit output gamut to sRGB/BT.709 (keeps HDR transfer/range)
+  --max-edge PIXELS             Limit longest edge without upscaling or changing color (0 disables)
+  --export-color-space auto|preserve|srgb|display-p3|bt2020
+                               Auto: BT.2020 for processed PQ/HLG, source gamut for SDR.
+                               Preserve: require source gamut, fail on unsupported conversion.
+  --srgb-clamp                 Alias for --export-color-space srgb (keeps HDR transfer/range)
   --no-convert-gamut           Keep scRGB / BT.709 primaries (conversion defaults on)
   --no-extended-bt2020          Disable extended BT.2020 working conversion for JXL
 RAW controls (process mode):
@@ -104,6 +107,10 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--keep-exif")o.keep_exif=true;
         else if(arg=="--gain-map-reconstruction")o.gain_map_reconstruction=choice<jxrc::GainMapReconstruction>(value(),{{"off",jxrc::GainMapReconstruction::off},{"auto",jxrc::GainMapReconstruction::automatic},{"full",jxrc::GainMapReconstruction::full_image}});
         else if(arg=="--overwrite")o.overwrite=true;
+        else if(arg=="--export-color-space")o.export_color_space=choice<jxrc::ExportColorSpace>(value(),{
+            {"auto",jxrc::ExportColorSpace::automatic},{"preserve",jxrc::ExportColorSpace::preserve},
+            {"srgb",jxrc::ExportColorSpace::srgb},{"display-p3",jxrc::ExportColorSpace::display_p3},
+            {"bt2020",jxrc::ExportColorSpace::bt2020}});
         else if(arg=="--srgb-clamp")o.srgb_clamp=true;
         else if(arg=="--sdr-tone-map")o.sdr_tone_map=true;
         else if(arg=="--sdr-tone-mapper")o.sdr_tone_mapper=choice<jxrc::SdrToneMapper>(value(),{{"skiv-manual",jxrc::SdrToneMapper::skiv_manual},{"skiv",jxrc::SdrToneMapper::skiv},{"skiv-custom",jxrc::SdrToneMapper::skiv_custom},{"mpcvr",jxrc::SdrToneMapper::mpcvr},{"logarithmic",jxrc::SdrToneMapper::logarithmic},{"reinhard",jxrc::SdrToneMapper::reinhard},{"extended-reinhard",jxrc::SdrToneMapper::extended_reinhard}});
@@ -145,6 +152,7 @@ int run(const std::vector<std::string>& argv) {
     const auto result=session.convert_frames(std::filesystem::u8path(argv[2]),o,false,{},
         [&](const std::filesystem::path& path){written.push_back(path);});
     if(result.skipped){std::cout<<"Skipped existing output: "<<argv[2]<<'\n';return 0;}
+    if(result.color_fallback)std::cerr<<"Warning: rendered custom source colors in a supported output gamut. Use --export-color-space preserve to require the original gamut.\n";
     for(const auto& path:written)
         std::cout<<result.width<<'x'<<result.height<<" "<<result.encoding<<" -> "<<path.u8string()<<'\n';
     return 0;

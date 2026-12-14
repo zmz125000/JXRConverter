@@ -11,6 +11,8 @@ struct DecodedAnimationFrame;
 
 namespace jxrc {
 enum class Mode { preserve, process };
+enum class ExportColorSpace : uint8_t { automatic, preserve, srgb, display_p3, bt2020 };
+enum class ColorPrimaries : uint8_t { unspecified, bt709, display_p3, bt2020, custom };
 enum class TransparencyBackground { white, black, white_remove_alpha, black_remove_alpha };
 enum class GainMapReconstruction { off, automatic, full_image };
 // Append targets to retain saved GUI target identifiers.
@@ -56,7 +58,8 @@ struct Options {
     float sdr_shoulder = 0.50f; // Linear fraction of 203-nit SDR white left unchanged.
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
     bool sdr_auto_tone_curve = true; // Dim bright HDR midtones automatically, preserving shadows and highlights.
-    bool : 8; // Preserve the shared-library layout after removing the old option.
+    // Independent of mode and transfer. Preserve requires a representable source gamut.
+    ExportColorSpace export_color_space = ExportColorSpace::automatic;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.
     unsigned max_edge = 0;
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
@@ -77,6 +80,7 @@ struct Result {
     int transfer = 0;
     std::string encoding;
     bool skipped = false; // Existing output with overwrite disabled; no image work performed.
+    bool color_fallback = false; // Auto rendered a non-native gamut through the CMS.
 };
 // Throws std::invalid_argument for invalid controls, std::runtime_error for codec/I/O errors.
 // Options are captured per call. Output is staged beside the destination before publication.
@@ -111,6 +115,9 @@ struct ImageInfo {
     bool raw = false, gainmap = false, hdr = false, wide_gamut = false;
     std::string format, transfer, primaries;
     bool animated = false;
+    ColorPrimaries source_primaries = ColorPrimaries::unspecified;
+    bool extended_rgb = false; // Signed linear samples can carry out-of-gamut colors.
+    bool scrgb = false; // Extended BT.709, 80 nits per unit.
 };
 struct Preview {
     unsigned width = 0, height = 0;

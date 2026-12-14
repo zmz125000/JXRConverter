@@ -190,6 +190,28 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
     const auto sourceBytes=read(source);unsigned w=0,h=0;int hasGain=0,transfer=0;
     check(decode_avif_to_linear_f32(sourceBytes.data(),sourceBytes.size(),hdr,w,h,&hasGain,&transfer,&gamut,nullptr,&sdr)==0&&hasGain&&w==16&&h==12,"Paired AVIF F32 decode");
     for(size_t i=0;i<sdr.size();++i){near(sdr[i],originalSdr[i],.001f,"Original SDR rendition was tone mapped again");near(hdr[i],input[i],.01f,"F32 gain fixture HDR reconstruction");}
+    {
+        jxrc::Options convert;convert.mode=jxrc::Mode::process;convert.target=jxrc::Target::avif_gainmap;
+        convert.quality.preset=jxrc::Preset::lossless;convert.export_color_space=jxrc::ExportColorSpace::bt2020;
+        const auto wide=dir/"converted-gain.avif";
+        check(jxrc::convert(source,wide,convert).gainmap,"Auto failed to regenerate converted gain map");
+        const auto encoded=read(wide);
+        std::vector<float> alternate,base;uhdr_color_gamut_t converted;
+        check(decode_avif_to_linear_f32(encoded.data(),encoded.size(),alternate,w,h,&hasGain,&transfer,&converted,nullptr,&base)==0 &&
+              converted==UHDR_CG_BT_2100 && hasGain && base.size()==sdr.size() && alternate.size()==hdr.size(),"Converted gain-map profile");
+        auto compare=[&](std::vector<float> expected,const std::vector<float>& actual,float tolerance) {
+            for(size_t i=0;i<expected.size();i+=4) {
+                linear_p3_to_bt709(expected[i],expected[i+1],expected[i+2]);
+                linear_bt709_to_bt2020(expected[i],expected[i+1],expected[i+2]);
+                for(unsigned c=0;c<3;++c)near(actual[i+c],expected[i+c],tolerance,"Gain-map rendition gamut mismatch");
+            }
+        };
+        compare(sdr,base,.002f);compare(hdr,alternate,.02f);
+        convert.gain_map_reconstruction=jxrc::GainMapReconstruction::off;
+        bool rejected=false;
+        try{jxrc::convert(source,dir/"gain-off.avif",convert);}catch(const std::runtime_error&){rejected=true;}
+        check(rejected,"Reused a gain map after changing its base gamut with reconstruction disabled");
+    }
     // Fast repair preserves gain metadata while changing lossy identity/GBR
     // packing for both the base and the gain image to normal YCbCr.
     jxrc::Options fast;fast.mode=jxrc::Mode::process;fast.target=jxrc::Target::avif;fast.quality.preset=jxrc::Preset::low;
