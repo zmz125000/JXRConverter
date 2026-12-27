@@ -215,7 +215,12 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
         auto automatic=convert;
         automatic.export_color_space=jxrc::ExportColorSpace::automatic;
         automatic.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;
-        check(jxrc::convert_bytes(sourceBytes,automatic).data==encoded,"Full reconstruction should default to BT.2020");
+        check(jxrc::convert_bytes(sourceBytes,automatic).data!=encoded,"Full reconstruction should not default to BT.2020");
+        const auto autoBytes=jxrc::convert_bytes(sourceBytes,automatic).data;
+        std::vector<float> autoAlt,autoBase;uhdr_color_gamut_t autoGamut;
+        check(decode_avif_to_linear_f32(autoBytes.data(),autoBytes.size(),autoAlt,w,h,&hasGain,&transfer,&autoGamut,nullptr,&autoBase)==0 &&
+              autoGamut==UHDR_CG_DISPLAY_P3 && hasGain && autoBase.size()==sdr.size() && autoAlt.size()==hdr.size(),
+              "Full reconstruction should default to Display P3");
         convert.gain_map_reconstruction=jxrc::GainMapReconstruction::off;
         bool rejected=false;
         try{jxrc::convert(source,dir/"gain-off.avif",convert);}catch(const std::runtime_error&){rejected=true;}

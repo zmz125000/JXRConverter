@@ -59,8 +59,9 @@ Pixel processing:
   --exposure -3..3              Non-RAW linear-light exposure in stops
   --max-edge PIXELS             Limit longest edge without upscaling or changing color (0 disables)
   --export-color-space auto|preserve|srgb|display-p3|bt2020
-                               Auto: BT.2020 for rendered HDR inputs or PQ/HLG output.
-                               SDR inputs retain source gamut for SDR output.
+                               Auto: BT.2020 for PQ/HLG and HDR/scRGB linear JXL.
+                               Display P3 for wide/HDR/scRGB SDR and gain-map outputs;
+                               plain BT.709 SDR stays BT.709.
                                Preserve: require source gamut, fail on unsupported conversion.
   --srgb-clamp                 Alias for --export-color-space srgb (keeps HDR transfer/range)
   --no-convert-gamut           Keep scRGB / BT.709 primaries (conversion defaults on)

@@ -107,7 +107,7 @@ Use `--export-color-space preserve` with `--mode process` to keep the source gam
 
 | `--export-color-space` | Behavior in process mode |
 |---|---|
-| `auto` (default) | Use BT.2020 for PQ and HLG. Keep supported source primaries for SDR. Warn if a custom profile requires a fallback. |
+| `auto` (default) | Use BT.2020 for PQ/HLG and HDR/scRGB linear JXL. Use Display P3 for wide, HDR or scRGB SDR and gain-map outputs; keep plain BT.709 SDR. Warn if a custom profile requires a fallback. |
 | `preserve` | Keep the source gamut even when changing the transfer function. Fail if the gamut cannot be retained. |
 | `srgb`, `display-p3`, `bt2020` | Convert linear RGB to the requested primaries. Keep the HDR transfer function and brightness range. |
 

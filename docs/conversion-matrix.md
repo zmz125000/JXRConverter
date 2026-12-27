@@ -64,18 +64,20 @@ leaves dimensions unchanged.
 | Same PNG | `avif --max-edge 2048 --srgb-clamp` | sRGB SDR |
 | Same PNG | `avif-hlg` | BT.2020 HLG |
 | Same PNG | `avif-pq --export-color-space preserve` | P3 D65 PQ |
-| BT.2020 PQ | `jpeg` | BT.2020 SDR, highlights clipped |
+| BT.2020 PQ | `jpeg` | Display P3 SDR, highlights clipped |
 | BT.2020 PQ | `jpeg --export-color-space display-p3 --sdr-tone-map` | Display P3 SDR, highlights compressed |
-| BT.2020 PQ | `avif --max-edge 2048 --sdr-tone-map` | Tone-mapped SDR |
+| BT.2020 PQ | `avif --max-edge 2048 --sdr-tone-map` | Display P3 tone-mapped SDR |
 | BT.2020 PQ | `avif-pq --max-edge 2048` | BT.2020 PQ HDR |
 
 ### Choosing a gamut
 
-`--export-color-space auto` keeps supported SDR primaries (BT.709/sRGB, Display P3
-or BT.2020). Processed PQ and HLG default to BT.2020. They use 16-bit PNG or
-JXL and 10/12-bit AVIF by default even for an 8-bit source. Explicit AVIF depth
-and manual PNG depth still apply. The encoder writes ICC or color tags matching
-the converted samples.
+`--export-color-space auto` uses BT.2020 for PQ and HLG outputs (and HDR or
+scRGB linear JXL). For SDR and gain-map outputs it uses Display P3 for wide,
+HDR, extended or scRGB sources while keeping plain non-extended BT.709/sRGB as
+BT.709, avoiding overly wide BT.2020 for 8/10-bit quantization. Processed PQ
+and HLG use 16-bit PNG or JXL and 10/12-bit AVIF by default even for an 8-bit
+source. Explicit AVIF depth and manual PNG depth still apply. The encoder
+writes ICC or color tags matching the converted samples.
 
 `--export-color-space preserve` requires the source gamut. A compatible direct
 export can retain a custom ICC profile, including when a size limit does not
@@ -139,7 +141,7 @@ rendering when there are no pixel edits.
 | scRGB JXL → scRGB JXL direct | Keeps the encoded scRGB samples when eligible and no pixel edits are requested. Processed scRGB can convert gamut to BT.2020 by default for wider viewer compatibility; this is configurable. |
 | RAW → SDR | Demosaic and render with camera look, exposure and white balance; processed SDR clips to SDR. |
 | RAW → HDR | Demosaic and render using source sensor headroom (up to 10,000 nits), boost mode (default target 1,500 nits), or custom controls. Linear HDR and camera-look rendering are selectable. Gain-map output retains a separate SDR camera-look base. |
-| Gamut conversion | Processed PQ and HLG default to BT.2020. SDR keeps supported source primaries. Use `--export-color-space` for strict preservation or explicit conversion. |
+| Gamut conversion | Processed PQ/HLG and HDR linear JXL default to BT.2020. Auto SDR and gain-map outputs use Display P3 for wide/HDR/scRGB sources and keep plain BT.709 SDR. Use `--export-color-space` for strict preservation or explicit conversion. |
 | Metadata | EXIF can be retained for supported photographic inputs and JPEG/JXL/AVIF outputs. Source orientation/dimensions are updated to match exported pixels. Preservation can retain color profiles; processing uses supported color transforms. |
 
 For exact decoder layouts, preservation restrictions and RAW notes, see

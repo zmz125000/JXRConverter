@@ -1503,7 +1503,7 @@ QWidget* MainWindow::buildControls() {
     outputColor_=new QGroupBox("Output color space");
     auto* colorForm=new QFormLayout(outputColor_);
     autoColor_=check("Auto","autoOutputColor",true);
-    autoColor_->setToolTip("Keep compatible source colors. HDR renders default to BT.2020, including tone-mapped SDR.");
+    autoColor_->setToolTip("Use BT.2020 for PQ/HLG and HDR linear JXL. Use Display P3 for wide/HDR SDR and gain-map outputs; keep plain BT.709 SDR.");
     const QStringList spaces={"sRGB / BT.709","Display P3","BT.2020","Preserve source"};
     sdrSpace_=combo(spaces,"sdrColorSpace");
     imageGamma_=combo({"sRGB","Gamma 2.2","Gamma 2.4","Rec.709"},"imageSdrGamma");

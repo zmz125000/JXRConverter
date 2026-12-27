@@ -103,7 +103,8 @@ long edge, so peak measurements can differ from a full-resolution export.
 sRGB clamp to their defaults. It leaves quality and RAW rendering settings alone.
 
 **Output color space** follows Pixel processing. **Auto** keeps compatible direct
-exports and defaults rendered HDR sources to BT.2020, including tone-mapped SDR.
+exports, uses BT.2020 for PQ/HLG and HDR linear JXL, and uses Display P3 for
+wide/HDR SDR and gain-map outputs (plain BT.709 SDR stays BT.709).
 Turn Auto off to choose SDR and HDR primaries independently. Each supports
 sRGB/BT.709, Display P3, BT.2020 and Preserve source. Manual choices take
 precedence over the earlier gamut controls and disable JPEG coefficient transfer.

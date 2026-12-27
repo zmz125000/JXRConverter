@@ -13,6 +13,19 @@ inline bool display_hdr(Target t) {
            t==Target::avif_hlg || t==Target::jxl_hlg || t==Target::png_hlg;
 }
 
+inline bool sdr_output(Target t) {
+    return t==Target::jpeg || t==Target::jxl || t==Target::avif ||
+           t==Target::png || t==Target::webp;
+}
+
+inline bool gain_map_output(Target t) {
+    return t==Target::jpeg_gainmap || t==Target::avif_gainmap || t==Target::jxl_gainmap;
+}
+
+inline bool sdr_base_output(Target t) {
+    return sdr_output(t) || gain_map_output(t);
+}
+
 inline bool named(ExportColorSpace space) {
     return space==ExportColorSpace::srgb || space==ExportColorSpace::display_p3 || space==ExportColorSpace::bt2020;
 }
@@ -55,6 +68,7 @@ inline Policy resolve(const Options& o,ColorPrimaries source,bool scrgb,bool ext
     policy.hdr_precision=display_hdr(o.target);
     policy.force_render=named(request);
     policy.clamp=request==E::srgb;
+    const bool sdr_base=sdr_base_output(o.target);
     if(policy.force_render) {
         policy.destination=request==E::srgb?UHDR_CG_BT_709:
                            request==E::display_p3?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_2100;
@@ -63,11 +77,14 @@ inline Policy resolve(const Options& o,ColorPrimaries source,bool scrgb,bool ext
             throw std::runtime_error("Cannot preserve these primaries in jxl-scrgb. Use jxl-linear or auto");
     } else if(scrgb) {
         // Signed BT.709 values can represent colors outside the BT.709 triangle.
-        // Respect the legacy opt-out only in auto mode.
-        if(policy.strict || o.convert_gamut)policy.destination=UHDR_CG_BT_2100;
+        // Respect the legacy opt-out only in auto mode. Use Display P3 for
+        // auto SDR/gain-map outputs to avoid overly wide 8/10-bit BT.2020.
+        if(policy.strict || o.convert_gamut)
+            policy.destination=(!policy.strict && sdr_base)?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_2100;
     } else if((policy.hdr_precision || hdr_input) && !policy.strict) {
-        policy.destination=UHDR_CG_BT_2100;
-    } else if(source==P::bt2020)policy.destination=UHDR_CG_BT_2100;
+        policy.destination=sdr_base?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_2100;
+    } else if(source==P::bt2020)
+        policy.destination=(!policy.strict && sdr_base)?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_2100;
     else if(source==P::display_p3)policy.destination=UHDR_CG_DISPLAY_P3;
     else if(source==P::bt709 && !extended)policy.destination=UHDR_CG_BT_709;
     if(o.image_gamma!=SdrVideoGamma::automatic)policy.force_render=true;

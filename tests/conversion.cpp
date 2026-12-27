@@ -488,10 +488,10 @@ static void resize_color_policy(const fs::path& dir) {
     check(encode_png_f32(32,24,pixels.data(),UHDR_CG_BT_2100,16,16,hdr.string().c_str(),StillEncodeQuality(0))==0,"PQ fixture");
     jxrc::ConversionSession bright(hdr);
     check(render(bright,16,jxrc::Target::avif_pq,UHDR_CG_BT_2100)[0]>1.9f,"Resize clipped PQ highlights");
-    const auto clipped=render(bright,16,jxrc::Target::avif,UHDR_CG_BT_2100);
+    const auto clipped=render(bright,16,jxrc::Target::avif,UHDR_CG_DISPLAY_P3);
     check(std::abs(clipped.front()-1.f)<.005f,"Default SDR highlight clipping");
     o.sdr_tone_map=true;
-    const auto mapped=render(bright,16,jxrc::Target::avif,UHDR_CG_BT_2100);
+    const auto mapped=render(bright,16,jxrc::Target::avif,UHDR_CG_DISPLAY_P3);
     check(mapped.front()<mapped[mapped.size()-4]&&mapped[mapped.size()-4]<=1.001f,"SDR lost tone-mapped highlight detail");
 }
 
@@ -568,7 +568,8 @@ static void export_color_policy(const fs::path& dir) {
                 render.export_color_space=space;
                 const auto out=dir/"p3-render";
                 p3.convert(out,render);
-                const auto expected=space==Space::srgb?"BT.709":hdr && space==Space::automatic?"BT.2020":"Display P3";
+                const auto expected=space==Space::srgb?"BT.709":
+                    hdr && target==Target::jxl_linear && space==Space::automatic?"BT.2020":"Display P3";
                 check(jxrc::inspect(out).primaries==expected,"Rendered P3 source gamut");
             }
         }
@@ -2050,7 +2051,7 @@ static void mpcvr_tone_mapping(const fs::path& dir) {
     session.convert(output,o);
     const auto encoded=bytes(output);
     const auto png=decode_regular(encoded.data(),encoded.size());
-    check(png.transfer==13&&png.primaries==9,"MPCVR SDR PNG color tags");
+    check(png.transfer==13&&png.primaries==12,"MPCVR SDR PNG color tags");
     auto sample=[&](unsigned i) {
         uint16_t code;std::memcpy(&code,png.pixels.data()+2*i,sizeof code);return code;
     };
