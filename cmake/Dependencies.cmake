@@ -128,7 +128,28 @@ set(jxrc_uhdr_patched "#include \"${CMAKE_CURRENT_LIST_DIR}/../src/native/hdr_pa
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jxrc_uhdr_jpegr.cpp" CONTENT "${jxrc_uhdr_patched}" @ONLY)
 get_target_property(jxrc_uhdr_objects core SOURCES)
 list(REMOVE_ITEM jxrc_uhdr_objects "${libultrahdr_SOURCE_DIR}/lib/src/jpegr.cpp")
-set_property(TARGET core PROPERTY SOURCES "${jxrc_uhdr_objects};${CMAKE_CURRENT_BINARY_DIR}/jxrc_uhdr_jpegr.cpp")
+# Apple's HDRGainMap:HDRGainMapHeadroom XMP element is already a linear ratio,
+# not a log2 stop value. Ultra HDR 2.0.2 stores it in maxContentBoostStr and
+# passes it through exp2() in getMaxContentBoost(), inflating headroom by
+# exp2(headroom) / headroom. Also prefer Exif MakerNote tag 33/48 over XMP
+# HDRGainMapHeadroom (matching Core Image, see libultrahdr#501) and clamp
+# negative MakerNote stops to 0 (linear headroom >= 1.0).
+file(READ "${libultrahdr_SOURCE_DIR}/lib/src/jpegrutils.cpp" jxrc_uhdr_utils_source)
+set(jxrc_apple_boost_old "        *max_content_boost = exp2(val);")
+string(REPLACE "${jxrc_apple_boost_old}" "        *max_content_boost = isApple ? val : exp2(val);" jxrc_uhdr_utils_patched "${jxrc_uhdr_utils_source}")
+if(jxrc_uhdr_utils_patched STREQUAL jxrc_uhdr_utils_source)
+    message(FATAL_ERROR "Ultra HDR Apple HDRGainMapHeadroom adaptation no longer matches the pinned source")
+endif()
+string(REPLACE "  *altHeadroom = pow(2.0, stops);" "  *altHeadroom = pow(2.0, (std::max)(0.0, stops));" jxrc_uhdr_utils_patched "${jxrc_uhdr_utils_patched}")
+set(jxrc_apple_priority_old "    if (handler.getMaxContentBoost(&max_content_boost, &present) && present) {\n      for (int c = 0; c < 3; ++c) {\n        metadata->max_content_boost[c] = max_content_boost;\n      }\n      metadata->hdr_capacity_max = max_content_boost;\n    } else if (exif_data != nullptr && exif_size > 0 &&\n               getExifAppleHeadroom(exif_data, exif_size, &max_content_boost)) {")
+set(jxrc_apple_priority_new "    if (exif_data != nullptr && exif_size > 0 &&\n        getExifAppleHeadroom(exif_data, exif_size, &max_content_boost)) {\n      for (int c = 0; c < 3; ++c) {\n        metadata->max_content_boost[c] = max_content_boost;\n      }\n      metadata->hdr_capacity_max = max_content_boost;\n    } else if (handler.getMaxContentBoost(&max_content_boost, &present) && present &&\n               std::isfinite(max_content_boost) && max_content_boost >= 1.0f) {")
+string(REPLACE "${jxrc_apple_priority_old}" "${jxrc_apple_priority_new}" jxrc_uhdr_utils_patched "${jxrc_uhdr_utils_patched}")
+if(NOT jxrc_uhdr_utils_patched MATCHES "std::isfinite\\(max_content_boost\\)")
+    message(FATAL_ERROR "Ultra HDR Apple HDRGainMapHeadroom priority adaptation no longer matches the pinned source")
+endif()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/jxrc_uhdr_jpegrutils.cpp" "${jxrc_uhdr_utils_patched}")
+list(REMOVE_ITEM jxrc_uhdr_objects "${libultrahdr_SOURCE_DIR}/lib/src/jpegrutils.cpp")
+set_property(TARGET core PROPERTY SOURCES "${jxrc_uhdr_objects};${CMAKE_CURRENT_BINARY_DIR}/jxrc_uhdr_jpegr.cpp;${CMAKE_CURRENT_BINARY_DIR}/jxrc_uhdr_jpegrutils.cpp")
 
 
 # Portable raster codecs: never depend on the host's bitmap conversion behavior.

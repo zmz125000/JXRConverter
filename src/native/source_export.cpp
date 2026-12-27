@@ -9,6 +9,7 @@
 #include "heif_decode.h"
 #include "gain_map.h"
 
+#include "ultrahdr/jpegdecoderhelper.h"
 #include "ultrahdr/jpegencoderhelper.h"
 #include "ultrahdr/icc.h"
 #include <avif/avif.h>
@@ -147,6 +148,75 @@ Image jpeg_image(const void* bytes,size_t size, StillEncodeQuality quality, bool
     auto image=from_rgb(raster.width,raster.height,raster.pixels.data(),false,8,map?2:primary(cg),map?2:!profile.empty()?2:13,quality,map,gray_profile||raster.gray);
     if (icc) *icc=std::move(profile);
     if (exif) *exif=std::move(raster.exif);
+    return image;
+}
+
+bool is_apple_gainmap_jpeg(const void* map_data, size_t map_size) {
+    if (!map_data || !map_size) return false;
+    ultrahdr::JpegDecoderHelper helper;
+    if (helper.parseImage(const_cast<void*>(map_data), map_size).error_code != UHDR_CODEC_OK) return false;
+    if (helper.getIsoMetadataSize() > 0) return false;
+    const auto* xmp_ptr = static_cast<const char*>(helper.getXMPPtr());
+    const size_t xmp_size = helper.getXMPSize();
+    if (!xmp_ptr || !xmp_size) return false;
+    const std::string_view xmp(xmp_ptr, xmp_size);
+    return xmp.find("HDRGainMapVersion") != std::string_view::npos &&
+           xmp.find("hdrgm:") == std::string_view::npos;
+}
+
+// Apple HDRGainMap JPEGs apply linear gain 1 + (H - 1) * m^2.2 (libultrahdr#501 / #536)
+// and prefer Exif MakerNote tag 33/48 headroom over XMP HDRGainMapHeadroom.
+// Remap those codes into ISO 21496-1 log domain so every downstream consumer matches.
+Image decode_jpeg_map_image(const void* map_data, size_t map_size, const std::vector<uint8_t>& exif,
+                            const uhdr_gainmap_metadata_t& src_meta, StillEncodeQuality quality,
+                            unsigned max_edge, std::vector<uint8_t>* map_icc,
+                            uhdr_gainmap_metadata_t& out_meta, bool& remapped_apple) {
+    out_meta = src_meta;
+    remapped_apple = false;
+    if (!is_apple_gainmap_jpeg(map_data, map_size)) {
+        return jpeg_image(map_data, map_size, quality, true, map_icc, nullptr, max_edge);
+    }
+    float boost = 0.f;
+    try {
+        boost = apple_gainmap_headroom(exif);
+    } catch (...) {
+        boost = 0.f;
+    }
+    if (!std::isfinite(boost) || boost <= 1.f) {
+        boost = std::isfinite(src_meta.hdr_capacity_max) ? std::max(1.f, src_meta.hdr_capacity_max) : 1.f;
+    }
+    auto raster = decode_jpeg(static_cast<const uint8_t*>(map_data), map_size, false, false, max_edge);
+    if (raster.pixels.empty() || !raster.width || !raster.height) return Image(nullptr, avifImageDestroy);
+    if (boost > 1.f) {
+        const double log_boost = std::log(double(boost));
+        uint8_t lut[256];
+        for (unsigned i = 0; i < 256; ++i) {
+            const double linear = std::pow(i / 255.0, 2.2);
+            const double code = std::log1p((double(boost) - 1.0) * linear) / log_boost;
+            lut[i] = uint8_t(std::lround(std::clamp(code, 0.0, 1.0) * 255.0));
+        }
+        const size_t count = size_t(raster.width) * raster.height;
+        for (size_t i = 0; i < count; ++i) {
+            for (unsigned c = 0; c < 3; ++c) {
+                raster.pixels[i * 4 + c] = lut[raster.pixels[i * 4 + c]];
+            }
+        }
+    }
+    auto profile = std::move(raster.icc);
+    const bool gray_profile = profile.size() >= 20 && !std::memcmp(profile.data() + 16, "GRAY", 4);
+    auto image = from_rgb(raster.width, raster.height, raster.pixels.data(), false, 8, 2, 2,
+                          quality, true, gray_profile || raster.gray);
+    if (map_icc) *map_icc = std::move(profile);
+    out_meta = {};
+    for (unsigned c = 0; c < 3; ++c) {
+        out_meta.min_content_boost[c] = 1.f;
+        out_meta.max_content_boost[c] = boost;
+        out_meta.gamma[c] = 1.f;
+    }
+    out_meta.hdr_capacity_min = 1.f;
+    out_meta.hdr_capacity_max = boost;
+    out_meta.use_base_cg = 1;
+    remapped_apple = true;
     return image;
 }
 
@@ -695,13 +765,14 @@ std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(cons
     if(!image)return Image(nullptr,avifImageDestroy);
     // Gain sampling maps pixel centers between the decoded rendition sizes.
     const unsigned gain_edge=max_edge?std::max(image->width,image->height):0;
-    auto gain=jpeg_image(map->data,map->data_sz,exact,true,&mapIcc,nullptr,gain_edge);
+    uhdr_gainmap_metadata_t effective_meta{};bool remapped_apple=false;
+    auto gain=decode_jpeg_map_image(map->data,map->data_sz,exif,*metadata,exact,gain_edge,&mapIcc,effective_meta,remapped_apple);
     if(!gain)return Image(nullptr,avifImageDestroy);
     if(!icc.empty()&&avifImageSetProfileICC(image.get(),icc.data(),icc.size())!=AVIF_RESULT_OK)return Image(nullptr,avifImageDestroy);
     if(!exif.empty()&&avifImageSetMetadataExif(image.get(),exif.data(),exif.size())!=AVIF_RESULT_OK)return Image(nullptr,avifImageDestroy);
     image->gainMap=avifGainMapCreate();if(!image->gainMap)return Image(nullptr,avifImageDestroy);
     image->gainMap->image=gain.release();
-    if(!from_uhdr_metadata(*metadata,image->gainMap,image->colorPrimaries))return Image(nullptr,avifImageDestroy);
+    if(!from_uhdr_metadata(effective_meta,image->gainMap,image->colorPrimaries))return Image(nullptr,avifImageDestroy);
     if(!mapIcc.empty()) {
         const uint8_t prefix[]={'I','C','C','_','P','R','O','F','I','L','E',0,1,1};
         std::vector<uint8_t> tagged(prefix,prefix+sizeof(prefix));tagged.insert(tagged.end(),mapIcc.begin(),mapIcc.end());
@@ -787,11 +858,11 @@ int convert_source(const uint8_t* data, size_t size, int kind, int target,
         if(gain && target!=1) {
             const auto* map=uhdr_dec_get_gainmap_image(jpeg.get());const auto* metadata=uhdr_dec_get_gainmap_metadata(jpeg.get());
             if(!map||!metadata)return -95;
-            std::vector<uint8_t> gain_icc;
-            auto gain_image=jpeg_image(map->data,map->data_sz,quality,true,&gain_icc);
+            std::vector<uint8_t> gain_icc;uhdr_gainmap_metadata_t effective_meta{};bool remapped_apple=false;
+            auto gain_image=decode_jpeg_map_image(map->data,map->data_sz,exif,*metadata,quality,0,&gain_icc,effective_meta,remapped_apple);
             image->gainMap=avifGainMapCreate();if(!gain_image||!image->gainMap)return -95;
             image->gainMap->image=gain_image.release();
-            if(!from_uhdr_metadata(*metadata,image->gainMap,image->colorPrimaries))return -95;
+            if(!from_uhdr_metadata(effective_meta,image->gainMap,image->colorPrimaries))return -95;
             if(!gain_icc.empty()) {
                 const uint8_t prefix[]={'I','C','C','_','P','R','O','F','I','L','E',0,1,1};
                 std::vector<uint8_t> tagged(prefix,prefix+sizeof(prefix));tagged.insert(tagged.end(),gain_icc.begin(),gain_icc.end());
@@ -799,7 +870,7 @@ int convert_source(const uint8_t* data, size_t size, int kind, int target,
                 if(alternate!=UHDR_CG_UNSPECIFIED)image->gainMap->altColorPrimaries=static_cast<avifColorPrimaries>(primary(alternate));
                 else if(avifRWDataSet(&image->gainMap->altICC,gain_icc.data(),gain_icc.size())!=AVIF_RESULT_OK)return -95;
             }
-            original_map=static_cast<const uint8_t*>(map->data);original_map_size=map->data_sz;
+            if(!remapped_apple){original_map=static_cast<const uint8_t*>(map->data);original_map_size=map->data_sz;}
         }
     } else if(kind==7) {
         image=decode_heif_avif(data,size,0,&original_map,&original_map_size);
